@@ -1,15 +1,15 @@
 {
-  "name": "dsh-call-usage",
-  "version": "0.2.0",
+  "name": "dsh-token-cost-usage",
+  "version": "0.2.1",
   "type": "module",
   "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart priced by DeepSeek's peak and off-peak rates, session / today / project scopes, budget alerts, and CSV / PNG export.",
   "license": "MIT",
   "author": "L-aaaaaaa",
   "repository": {
     "type": "git",
-    "url": "https://github.com/L-aaaaaaa/dsh-usage-panel"
+    "url": "https://github.com/L-aaaaaaa/dsh-token-cost-usage"
   },
-  "homepage": "https://github.com/L-aaaaaaa/dsh-usage-panel#readme",
+  "homepage": "https://github.com/L-aaaaaaa/dsh-token-cost-usage#readme",
   "keywords": [
     "dsh-plugin",
     "dsh",
@@ -49,4 +49,5 @@
     }
   }
 }
+
 

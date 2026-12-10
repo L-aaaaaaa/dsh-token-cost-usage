@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
       /** DSH 等宿主：从宿主会话日志读每次调用的 token 用量。 */
       async function buildSessionCalls(sessionId, viewScope = "session") {
         const query = `session=${encodeURIComponent(sessionId ?? "")}&scope=${encodeURIComponent(viewScope)}`;
-        const payload = await fetchJson(`/dsh-call-usage/series?${query}`);
+        const payload = await fetchJson(`/dsh-token-cost-usage/series?${query}`);
         if (!payload || payload.available !== true) {
           throw new Error((payload && payload.reason) || t("noCalls"));
         }
@@ -1663,13 +1663,14 @@ body.dsh-usage-dragging{user-select:none;-webkit-user-select:none;cursor:default
       }, UsageButton));
       ctx.slots.inject("shell.overlay", () => ctx.slots.register({
         name: "shell.overlay",
-        id: "dsh-call-usage",
+        id: "dsh-token-cost-usage",
         order: 40,
       }, UsagePanel));
     },
   };
   },
 });
+
 
 
 

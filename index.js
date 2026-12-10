@@ -2,8 +2,8 @@
  * 用量统计的服务端半边。
  *
  * 两条精确路由：
- * - `GET /dsh-call-usage/ping` 健康探针；
- * - `GET /dsh-call-usage/series?session=<id>&scope=session|today|project` 读出每次模型调用的用量。
+ * - `GET /dsh-token-cost-usage/ping` 健康探针；
+ * - `GET /dsh-token-cost-usage/series?session=<id>&scope=session|today|project` 读出每次模型调用的用量。
  *
  * 会话数据来自宿主标准服务：`sessions`（内存里的活会话）优先，跨会话聚合再借助
  * `sessionPersistence.list/open` 读已落盘的会话。两者都不可用时接口返回
@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const PACKAGE = "dsh-call-usage";
+const PACKAGE = "dsh-token-cost-usage";
 
 /** Cordis：没有 webServer 服务就等待，而不是在 apply 里裸取属性。 */
 export const inject = ["webServer"];
@@ -589,7 +589,7 @@ export function apply(ctx) {
 
   register({
     kind: "exact",
-    path: "/dsh-call-usage/ping",
+    path: "/dsh-token-cost-usage/ping",
     auth: "anonymous",
     handler(_request, response) {
       sendJson(response, 200, { ok: true, plugin: PACKAGE });
@@ -598,7 +598,7 @@ export function apply(ctx) {
 
   register({
     kind: "exact",
-    path: "/dsh-call-usage/series",
+    path: "/dsh-token-cost-usage/series",
     auth: "anonymous",
     async handler(request, response) {
       try {
@@ -613,5 +613,6 @@ export function apply(ctx) {
     },
   });
 }
+
 
 

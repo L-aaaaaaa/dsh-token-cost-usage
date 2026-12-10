@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Usage panel",
+    "title": "Token usage & cost",
     "description": "Charts context, cache hits, reasoning, and answer usage per model call, with a separate cost chart priced by peak and off-peak rates, session / today / project scopes, budget alerts, and CSV / PNG export.",
     "detail": "docs/DETAIL.md"
   },
@@ -13,3 +13,5 @@
   "noCharacter": "This host has no character context, so there is no usage series to draw.",
   "noCalls": "This session has no model call with usage yet."
 }
+
+

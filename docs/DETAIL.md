@@ -17,7 +17,7 @@
 | 宿主 | 数据来源 |
 |---|---|
 | 佳递叶思 | `GET /api/characters/<角色>/calls`，并用 `/history` 给旧事件补内容；`/runtime` 取上下文上限；每条事件的 `costUsd` 是接口返回的真实费用（美元） |
-| DSH | `GET /dsh-call-usage/series?session=<会话 id>`：服务端半边从宿主 `sessions` 服务读会话日志，取每条 `assistant/message` 上的 `usage`（`inputTokens / cacheReadTokens / outputTokens / reasoningTokens`），并把同回合的 `userText`、消息里的 `toolCalls` 与随后 `tool/result` 事件的 `toolResults` 一并带上，供悬停面板显示用户消息与工具名 / 过程；DSH 日志没有金额字段，服务端按 `pricing.json` 的模型单价把真实 token 折成 `costUsd`（美元）一并返回 |
+| DSH | `GET /dsh-token-cost-usage/series?session=<会话 id>`：服务端半边从宿主 `sessions` 服务读会话日志，取每条 `assistant/message` 上的 `usage`（`inputTokens / cacheReadTokens / outputTokens / reasoningTokens`），并把同回合的 `userText`、消息里的 `toolCalls` 与随后 `tool/result` 事件的 `toolResults` 一并带上，供悬停面板显示用户消息与工具名 / 过程；DSH 日志没有金额字段，服务端按 `pricing.json` 的模型单价把真实 token 折成 `costUsd`（美元）一并返回 |
 | 都没有 | 显示明确空态，不静默失败 |
 
 「思考」这一层要靠宿主适配器从上游 `usage` 里映射出来：DSH 的 DeepSeek Messages
@@ -31,8 +31,8 @@
 
 服务端半边注册两条精确路由（都交给 `ctx.effect` 管理，重载时会被正确注销）：
 
-- `GET /dsh-call-usage/ping` → `{ "ok": true, "plugin": "dsh-call-usage" }`；
-- `GET /dsh-call-usage/series?session=<id>&scope=session|today|project` →
+- `GET /dsh-token-cost-usage/ping` → `{ "ok": true, "plugin": "dsh-token-cost-usage" }`；
+- `GET /dsh-token-cost-usage/series?session=<id>&scope=session|today|project` →
   `{ available, scope, calls[], sessions[], truncated }`，缺会话时返回
   `{ available: false, reason, sessions[] }` 便于排查。
 
@@ -154,7 +154,8 @@
 - DSH：`plugin_manager` 的 `install_bundle` 传本目录（`link:` 前缀即链到检出目录）。
 
 改完服务端半边（`index.js` / `pricing.json`）后需要用 `plugin_manager` 把
-`dsh-usage-panel` 停用再启用，或重启 DSH，宿主半边才会重新加载；只刷新页面
+`dsh-token-cost-usage` 停用再启用，或重启 DSH，宿主半边才会重新加载；只刷新页面
 只会更新浏览器半边。
+
 
 
