@@ -1,0 +1,5 @@
+# 用量面板：浏览器半边画图，服务端注册两条只读路由（存活探针 + 取数）。
+- insert:
+    - id: dsh-call-usage
+      name: 'dsh-call-usage'
+

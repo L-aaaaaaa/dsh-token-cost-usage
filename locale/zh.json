@@ -1,0 +1,15 @@
+{
+  "meta": {
+    "title": "用量面板",
+    "description": "按每次模型调用画出上下文、缓存、思考与回答；费用单独一条图，支持高峰/空闲双价；可切换本会话 / 今天 / 本项目，带预算提醒与 CSV、PNG 导出。",
+    "detail": "docs/DETAIL.md"
+  },
+  "usageTitle": "用量",
+  "usageCalls": "调用次数",
+  "usageTotal": "智点合计",
+  "usageCache": "缓存命中",
+  "usageContext": "当前上下文",
+  "usageHint": "柱：每次调用的上下文 / 思考 / 回答；线：上下文变化趋势；悬停看单次调用的内容与费用。",
+  "noCharacter": "这个宿主没有角色上下文，用量图没有数据源。",
+  "noCalls": "这个会话还没有带用量的模型调用。"
+}

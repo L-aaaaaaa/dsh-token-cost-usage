@@ -1,0 +1,22 @@
+{
+  "currency": "CNY",
+  "usdPerCny": 0.139,
+  "note": "官方价（人民币 / 百万 token），高峰价是空闲价的两倍；usdPerCny 只用于换算显示美元。",
+  "peak": {
+    "windows": [["09:00", "12:00"], ["14:00", "18:00"]],
+    "timeZone": "Asia/Shanghai",
+    "weekdaysOnly": true,
+    "note": "北京时间周一至周五（不含法定节假日）9:00-12:00、14:00-18:00 为高峰；其余时段含周末与节假日全天为空闲。"
+  },
+  "holidays": [],
+  "models": {
+    "deepseek-flash": {
+      "peak": { "input": 2, "cacheRead": 0.04, "cacheWrite": 2, "output": 8 },
+      "offPeak": { "input": 1, "cacheRead": 0.02, "cacheWrite": 1, "output": 4 }
+    },
+    "deepseek-v4-pro": {
+      "peak": { "input": 9, "cacheRead": 0.3, "cacheWrite": 9, "output": 27 },
+      "offPeak": { "input": 4.5, "cacheRead": 0.15, "cacheWrite": 4.5, "output": 13.5 }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "name": "dsh-call-usage",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart priced by DeepSeek's peak and off-peak rates, session / today / project scopes, budget alerts, and CSV / PNG export.",
+  "license": "MIT",
+  "author": "L-aaaaaaa",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/L-aaaaaaa/dsh-usage-panel"
+  },
+  "homepage": "https://github.com/L-aaaaaaa/dsh-usage-panel#readme",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "usage",
+    "token",
+    "cost",
+    "billing"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "pricing.json",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.2.3-alpha.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
+
