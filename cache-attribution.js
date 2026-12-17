@@ -48,7 +48,7 @@ export const DEFAULT_CACHE_OPTIONS = {
 };
 
 /** 会写进角色状态块、从而影响模型请求前缀的模型参数。 */
-const MODEL_PARAM_KEYS = ["temperature", "topP", "maxIcp", "thinkingMode", "reasoningEffort", "thinkingEnabled"];
+const MODEL_PARAM_KEYS = ["temperature", "topP", "maxTokens", "maxIcp", "thinkingMode", "reasoningEffort", "thinkingEnabled"];
 
 /** 一次调用的命中率；没有输入（不能算命中率）时返回 1，避免被误判成低命中。 */
 export function cacheHitRate(event) {
@@ -260,7 +260,7 @@ export function attributeCacheMisses(events, options = {}) {
 
     if (!previous) {
       normal = true;
-      reason = "这个角色/进程的第一次调用，没有可对比的上一次请求（冷启动首轮）。";
+      reason = "当前会话/进程的第一次调用，没有可对比的上一次请求（冷启动首轮）。";
     } else if (modelChanged) {
       label = "model-changed";
       const changes = [];

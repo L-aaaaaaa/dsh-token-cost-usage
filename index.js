@@ -16,8 +16,10 @@
  * pricing.json 可覆盖价目、窗口、节假日与美元汇率。
  */
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { applyAttributionOverrides, attributeCacheMisses } from "./cache-attribution.js";
 import { hasPeakPricing, peakWindowOf, sanitizePricing } from "./usage-pricing.js";
 
@@ -264,6 +266,34 @@ function costOf(provider, model, usage, timeMs) {
   };
 }
 
+function shortHash(text) {
+  return createHash("sha1").update(String(text)).digest("hex").slice(0, 12);
+}
+
+function contentKey(content) {
+  return typeof content === "string" ? content : JSON.stringify(content ?? "");
+}
+
+function messageLine(role, content) {
+  return `${role}\u0000${contentKey(content)}`;
+}
+
+function hasMessageContent(content) {
+  if (content === null || content === undefined) return false;
+  if (typeof content === "string") return content.length > 0;
+  if (Array.isArray(content)) return content.length > 0;
+  return true;
+}
+
+function modelParamsOf(config) {
+  const source = config !== null && typeof config === "object" ? config : {};
+  const params = {};
+  for (const key of ["temperature", "topP", "maxTokens", "reasoningEffort", "thinkingMode", "thinkingEnabled"]) {
+    if (source[key] !== undefined) params[key] = source[key];
+  }
+  return params;
+}
+
 // ---- 会话日志 → 调用列表 ------------------------------------------------
 
 /**
@@ -274,12 +304,27 @@ function callsOf(events, options = {}) {
   const textLimit = options.compact ? AGGREGATE_TEXT_LIMIT : TEXT_LIMIT;
   const argumentLimit = options.compact ? 160 : ARGUMENT_LIMIT;
   const resultLimit = options.compact ? AGGREGATE_RESULT_LIMIT : TEXT_LIMIT;
+  const sessionId = String(options.sessionId ?? "session");
+  const attribute = options.attribute !== false;
   const calls = [];
   const namesByCallId = new Map();
   let currentUser = "";
   let pendingResults = [];
   // 每条 assistant 消息的计费路由：优先消息自带的 provider/model，其次最近的请求头。
   let route = { provider: "", model: "" };
+  let header = null;
+  const systemMessages = [];
+  const historyLines = [];
+  const historyMessages = [];
+  let previousDoc = null;
+  let previousCallInfo = null;
+  const attributionRules = attribute ? cacheRulesOf() : null;
+  const attributionThreshold = Number(attributionRules?.threshold) || 0.95;
+  let callIndex = 0;
+  const rememberHistory = (role, content) => {
+    historyLines.push(messageLine(role, content));
+    historyMessages.push({ role, content });
+  };
   for (const event of events) {
     if (event === null || typeof event !== "object") continue;
     const data = event.data !== null && typeof event.data === "object" ? event.data : {};
@@ -287,6 +332,12 @@ function callsOf(events, options = {}) {
       const text = userTextOf(data.content, textLimit);
       if (text.length > 0) currentUser = text;
       pendingResults = [];
+      if (hasMessageContent(data.content)) rememberHistory("user", data.content);
+      continue;
+    }
+    if (event.type === "system/message") {
+      const content = data.message?.content ?? data.content;
+      if (hasMessageContent(content)) systemMessages.push(contentKey(content));
       continue;
     }
     if (event.type === "tool/call") {
@@ -299,52 +350,136 @@ function callsOf(events, options = {}) {
         name: namesByCallId.get(callId) ?? String(data.name ?? ""),
         text: clip(textOfMessage(data.message), resultLimit),
       });
+      if (hasMessageContent(data.message?.content)) rememberHistory("tool", data.message.content);
       continue;
     }
     if (event.type === "request/header") {
-      const config = data.header?.config ?? {};
+      header = data.header !== null && typeof data.header === "object" ? data.header : header;
+      const config = header?.config ?? {};
       if (config.provider !== undefined) route = { ...route, provider: String(config.provider) };
       if (config.model !== undefined) route = { ...route, model: String(config.model) };
       continue;
     }
     if (event.type !== "assistant/message") continue;
-    const usage = data.usage;
-    if (!usage || typeof usage !== "object") continue;
     const message = data.message !== null && typeof data.message === "object" ? data.message : {};
-    const messageRoute = message.source !== null && typeof message.source === "object" ? message.source : {};
-    const provider = String(messageRoute.provider ?? route.provider ?? "");
-    const model = String(messageRoute.model ?? route.model ?? "");
-    const toolCalls = [];
-    if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (!block || block.type !== "tool-call") continue;
-        const args = typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments ?? {});
-        toolCalls.push({ name: String(block.name ?? ""), arguments: clip(args, argumentLimit) });
+    const usage = data.usage;
+    if (usage && typeof usage === "object") {
+      const messageRoute = message.source !== null && typeof message.source === "object" ? message.source : {};
+      const provider = String(messageRoute.provider ?? route.provider ?? "");
+      const model = String(messageRoute.model ?? route.model ?? "");
+      const toolCalls = [];
+      if (Array.isArray(message.content)) {
+        for (const block of message.content) {
+          if (!block || block.type !== "tool-call") continue;
+          const args = typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments ?? {});
+          toolCalls.push({ name: String(block.name ?? ""), arguments: clip(args, argumentLimit) });
+        }
       }
+      const time = Number(event.time ?? 0);
+      const cost = costOf(provider, model, usage, time);
+      const uncached = Math.max(0, Number(usage.inputTokens ?? 0));
+      const cached = Math.max(0, Number(usage.cacheReadTokens ?? 0));
+      const systemText = typeof header?.system === "string" && header.system.length > 0
+        ? header.system
+        : systemMessages.join("\n");
+      const historyText = historyLines.join("\n");
+      const tools = Array.isArray(header?.tools) ? header.tools : [];
+      const step = Number(data.step ?? 1);
+      const totalInput = uncached + cached;
+      const hitRate = totalInput > 0 ? cached / totalInput : 0;
+      let analysis = null;
+      if (attribute) {
+        const currentDoc = {
+          messages: [
+            { role: "system", content: systemText },
+            ...historyMessages.map((item) => ({ role: item.role, content: item.content })),
+          ],
+          tools: [...tools],
+        };
+        const currentCallInfo = { provider, model };
+        if (hitRate < attributionThreshold && previousDoc !== null) {
+          analysis = analyzeContextPair(previousCallInfo, currentCallInfo, previousDoc, currentDoc);
+        }
+        previousDoc = currentDoc;
+        previousCallInfo = currentCallInfo;
+      }
+      callIndex += 1;
+      const call = {
+        id: `${sessionId}:${event.seq ?? callIndex}`,
+        seq: Number(event.seq ?? 0),
+        turn: Number(data.turn ?? 0),
+        step: Number(data.step ?? 0),
+        time,
+        input: uncached,
+        cached,
+        cacheWrite: Number(usage.cacheWriteTokens ?? 0),
+        output: Number(usage.outputTokens ?? 0),
+        reasoning: Number(usage.reasoningTokens ?? 0),
+        provider,
+        model,
+        costUsd: cost.costUsd,
+        costWindow: cost.window,
+        costParts: cost.parts,
+        userText: currentUser,
+        assistantText: textOfMessage(message, textLimit),
+        toolCalls,
+        toolResults: pendingResults,
+      };
+      Object.defineProperty(call, "__attribution", {
+        enumerable: false,
+        value: {
+          id: call.id,
+          at: "",
+          time,
+          turnId: `${sessionId}:turn:${Number(data.turn ?? callIndex)}`,
+          round: step,
+          kind: step > 1 ? "tool" : "chat",
+          provider,
+          model,
+          modelPerRound: true,
+          modelParams: modelParamsOf(header?.config),
+          inputTokens: uncached + cached,
+          cachedInputTokens: cached,
+          requestDigest: [
+            { role: "system", length: systemText.length, hash: shortHash(systemText) },
+            { role: "history", length: historyText.length, hash: shortHash(historyText) },
+          ],
+          contextDigest: { toolsHash: shortHash(JSON.stringify(tools)) },
+        },
+      });
+      if (analysis) {
+        Object.defineProperty(call, "__analysis", {
+          enumerable: false,
+          value: analysis,
+        });
+      }
+      calls.push(call);
+      pendingResults = [];
     }
-    const time = Number(event.time ?? 0);
-    const cost = costOf(provider, model, usage, time);
-    calls.push({
-      seq: Number(event.seq ?? 0),
-      turn: Number(data.turn ?? 0),
-      step: Number(data.step ?? 0),
-      time,
-      input: Number(usage.inputTokens ?? 0),
-      cached: Number(usage.cacheReadTokens ?? 0),
-      cacheWrite: Number(usage.cacheWriteTokens ?? 0),
-      output: Number(usage.outputTokens ?? 0),
-      reasoning: Number(usage.reasoningTokens ?? 0),
-      provider,
-      model,
-      costUsd: cost.costUsd,
-      costWindow: cost.window,
-      costParts: cost.parts,
-      userText: currentUser,
-      assistantText: textOfMessage(message, textLimit),
-      toolCalls,
-      toolResults: pendingResults,
+    if (hasMessageContent(message.content)) rememberHistory("assistant", message.content);
+  }
+  if (attribute) {
+    const result = attributeCacheMisses(calls.map((call) => call.__attribution), attributionRules ?? cacheRulesOf());
+    const callById = new Map(calls.map((call) => [String(call.id), call]));
+    for (const row of result.low) {
+      const call = callById.get(String(row.id));
+      if (call?.__analysis) row.analysis = call.__analysis;
+    }
+    applyAttributionOverrides(result, dshOverridesOf(sessionId));
+    const byId = new Map(result.low.map((row) => [String(row.id), row]));
+    for (const call of calls) {
+      const tag = byId.get(String(call.id));
+      if (tag) call.cacheTag = tag;
+    }
+    Object.defineProperty(calls, "attribution", {
+      enumerable: false,
+      value: {
+        available: true,
+        threshold: result.threshold,
+        low: result.low,
+        summary: result.summary,
+      },
     });
-    pendingResults = [];
   }
   return calls;
 }
@@ -497,7 +632,7 @@ async function callsForSession(ctx, entry, options = {}) {
     const found = since > 0
       ? await eventsSince(ctx, entry.id, since, entry.eventCount)
       : await eventsOf(ctx, entry.id);
-    if (found) parsed = callsOf(found.events, { compact });
+    if (found) parsed = callsOf(found.events, { compact, sessionId: entry.id, attribute: false });
   } catch {
     parsed = [];
   }
@@ -585,6 +720,39 @@ function overridesOf(character) {
   } catch {
     return {};
   }
+}
+
+function dshOverridesPath() {
+  const home = process.env.DSH_HOME || join(homedir(), ".dsh");
+  return join(home, "dsh-token-cost-usage", "overrides.json");
+}
+
+function readDshOverrideStore() {
+  try {
+    const parsed = JSON.parse(readFileSync(dshOverridesPath(), "utf8"));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function dshOverridesOf(sessionId) {
+  const store = readDshOverrideStore();
+  const session = store[String(sessionId ?? "")];
+  return session !== null && typeof session === "object" && !Array.isArray(session) ? session : {};
+}
+
+function writeDshOverride(sessionId, callId, override) {
+  const path = dshOverridesPath();
+  mkdirSync(dirname(path), { recursive: true });
+  const store = readDshOverrideStore();
+  const sessionKey = String(sessionId ?? "");
+  const current = store[sessionKey] !== null && typeof store[sessionKey] === "object" && !Array.isArray(store[sessionKey])
+    ? store[sessionKey]
+    : {};
+  current[String(callId)] = override;
+  store[sessionKey] = current;
+  writeFileSync(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
 }
 
 /** 按 mtime + size 缓存：同一份 calls.jsonl 不重复解析。 */
@@ -899,12 +1067,24 @@ async function seriesOf(ctx, options) {
       // 会话可能已归档：还能从落盘日志里读出来。
       const found = persistence ? await eventsOf(ctx, sessionId).catch(() => null) : null;
       if (!found) return { available: false, reason: "找不到这个会话（可能已归档或不属于当前进程）" };
-      const calls = callsOf(found.events, {});
-      return { available: true, scope, calls, sessions: [{ id: sessionId, label: sessionLabelOf(calls) }] };
+      const calls = callsOf(found.events, { sessionId, attribute: true });
+      return {
+        available: true,
+        scope,
+        calls,
+        sessions: [{ id: sessionId, label: sessionLabelOf(calls) }],
+        attribution: calls.attribution ?? { available: false, reason: "没有可用于归因的调用" },
+      };
     }
     const events = typeof session.snapshotEvents === "function" ? session.snapshotEvents() : [];
-    const calls = callsOf(events, {});
-    return { available: true, scope, calls, sessions: [{ id: String(session.id), label: sessionLabelOf(calls) }] };
+    const calls = callsOf(events, { sessionId: String(session.id), attribute: true });
+    return {
+      available: true,
+      scope,
+      calls,
+      sessions: [{ id: String(session.id), label: sessionLabelOf(calls) }],
+      attribution: calls.attribution ?? { available: false, reason: "没有可用于归因的调用" },
+    };
   }
 
   // 聚合视图：先把当前会话的 cwd 当作项目根。
@@ -1008,8 +1188,35 @@ export function apply(ctx) {
         }
         const body = await readJsonBody(request);
         const character = String(body.character ?? "").trim();
+        const session = String(body.session ?? "").trim();
         const callId = String(body.callId ?? "").trim();
         const reason = String(body.reason ?? "").trim().slice(0, 2000);
+        if (!character && session.length > 0) {
+          if (callId.length === 0) {
+            sendJson(response, 400, { available: false, reason: "缺少调用 id" });
+            return;
+          }
+          if (reason.length === 0) {
+            sendJson(response, 400, { available: false, reason: "请填写归因原因" });
+            return;
+          }
+          if (session.length > 512) {
+            sendJson(response, 400, { available: false, reason: "会话 id 过长" });
+            return;
+          }
+          const override = {
+            label: "manual",
+            text: "【手动归因】",
+            short: "手动归因",
+            tone: "warn",
+            reason,
+            by: "user",
+            at: new Date().toISOString(),
+          };
+          writeDshOverride(session, callId, override);
+          sendJson(response, 200, { available: true, session, callId, override });
+          return;
+        }
         const directory = characterDirectoryOf(character);
         if (directory === null) {
           sendJson(response, 400, { available: false, reason: "角色名不合法" });

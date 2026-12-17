@@ -1,8 +1,8 @@
 {
   "name": "dsh-token-cost-usage",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
-  "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart with peak and off-peak rates, model bands, info cards and a detail window, session / today / project scopes, budget alerts, and CSV / PNG export.",
+  "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart with peak and off-peak rates, model bands, info cards, a detail window, session log cache-miss attribution, manual attribution, request diff summaries, session / today / project scopes, budget alerts, and CSV / PNG export.",
   "license": "MIT",
   "author": "L-aaaaaaa",
   "repository": {
@@ -27,13 +27,14 @@
   "files": [
     "index.js",
     "client.js",
+    "README.zh-CN.md",
     "cache-attribution.js",
     "cache-attribution-rules.json",
     "usage-pricing.js",
     "cordis.patch.yml",
     "pricing.json",
     "locale/*.json",
-    "docs/DETAIL.md",
+    "docs",
     "icon.svg"
   ],
   "engines": {
@@ -52,4 +53,3 @@
     }
   }
 }
-

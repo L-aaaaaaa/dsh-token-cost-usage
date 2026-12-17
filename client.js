@@ -246,13 +246,13 @@ window.__ModuleLoader__.load({
   const DEFAULT_TEXT = {
     usageTitle: "用量",
     usageCalls: "调用次数",
-    usageTotal: "智点合计",
+    usageTotal: "token 合计",
     usageBillable: "有效用量",
     usageCache: "缓存命中",
     usageContext: "当前上下文",
       usageHint: "柱：每次调用的上下文 / 思考 / 回答；线：上下文变化趋势；点击柱子看详情（固定悬浮窗，可拖动/开关）。",
-    noCharacter: "这个宿主没有角色上下文，用量图没有数据源。",
-    noCalls: "这个角色还没有带用量的模型调用。",
+    noCharacter: "这个宿主没有会话上下文，用量图没有数据源。",
+    noCalls: "这个会话还没有带用量的模型调用。",
   };
 
   function t(key) {
@@ -332,6 +332,7 @@ window.__ModuleLoader__.load({
         if (!payload || payload.available !== true) {
           throw new Error((payload && payload.reason) || t("noCalls"));
         }
+        cacheAttribution = payload.attribution && payload.attribution.available === true ? payload.attribution : null;
         scopeMeta = {
           sessions: Array.isArray(payload.sessions) ? payload.sessions : [],
           truncated: payload.truncated === true,
@@ -352,7 +353,7 @@ window.__ModuleLoader__.load({
           return {
             index: index + 1,
             id: String(row.id ?? ""),
-            cacheTag: null,
+            cacheTag: row.cacheTag && typeof row.cacheTag === "object" ? row.cacheTag : null,
             turn: Number(row.turn ?? 0) || index + 1,
             lane,
             kind: lane === "instinct" ? "instinct" : toolRound ? "tool" : "chat",
@@ -1475,7 +1476,7 @@ window.__ModuleLoader__.load({
         }
         if (!SCOPE_TEXT[scope]) scope = scopeValues[0];
         const savedLane = readStorage(`${STORAGE_PREFIX}:lane`);
-        laneView = savedLane === "instinct" || savedLane === "all" ? savedLane : "role";
+        laneView = !isDsh && (savedLane === "instinct" || savedLane === "all") ? savedLane : "role";
         container.textContent = "";
         const body = document.createElement("div");
         body.className = "usage-body";
@@ -1506,7 +1507,7 @@ window.__ModuleLoader__.load({
           }
           controls.append(scopeBox);
         }
-        {
+        if (!isDsh) {
           // 调用层切换：默认主意识，保持老行为；直觉层与主意识分开统计，互不混在一起。
           const laneBox = document.createElement("div");
           laneBox.className = "usage-lanes";
@@ -1601,9 +1602,11 @@ window.__ModuleLoader__.load({
         if (visible.length === 0) {
           const empty = document.createElement("p");
           empty.className = "stats";
-          empty.textContent = laneView === "instinct"
-            ? "当前范围没有直觉层调用。"
-            : laneView === "role" ? "当前范围没有主意识调用。" : "当前范围没有调用。";
+          empty.textContent = isDsh
+            ? "当前范围没有调用。"
+            : laneView === "instinct"
+              ? "当前范围没有直觉层调用。"
+              : laneView === "role" ? "当前范围没有主意识调用。" : "当前范围没有调用。";
           body.append(empty);
           return;
         }
@@ -1690,7 +1693,7 @@ window.__ModuleLoader__.load({
         const overview = makeInfoCard(
           "usage-overview",
           "全局信息",
-          laneView === "instinct" ? "直觉层" : laneView === "all" ? "主意识 + 直觉层" : "主意识",
+          isDsh ? "全部调用" : laneView === "instinct" ? "直觉层" : laneView === "all" ? "主意识 + 直觉层" : "主意识",
         );
         overview.grid.classList.add("usage-info-grid-6");
         const overviewCells = [
@@ -2265,6 +2268,16 @@ window.__ModuleLoader__.load({
         };
         /** 本次/上次两份真实上下文快照的入口，供模型或脚本继续比对。 */
         const appendContextLinks = (target, call) => {
+          if (!name) {
+            const summary = call.cacheTag?.analysis?.summary;
+            if (summary) {
+              const analysisBox = document.createElement("div");
+              analysisBox.className = "usage-deep-analysis";
+              analysisBox.textContent = `相邻请求对比：${summary}`;
+              target.append(analysisBox);
+            }
+            return;
+          }
           const tag = call.cacheTag;
           if (!tag || !tag.turnId || !(Number(tag.round) > 0)) return;
           const contextBox = document.createElement("div");
@@ -2303,13 +2316,14 @@ window.__ModuleLoader__.load({
         };
         /** 原因未知的人工复核入口：保存后归因改写为【手动归因】并刷新面板。 */
         const appendManualAttributionEditor = (call) => {
-          if (!name || !call?.id) return;
+          const subject = name || store.sessionId;
+          if (!subject || !call?.id) return;
           const box = document.createElement("div");
           box.className = "usage-manual-attribution";
           const title = document.createElement("strong");
           title.textContent = "原因未知：手动归因";
           const hint = document.createElement("p");
-          hint.textContent = "写下真实原因，保存后这条归因会改为【手动归因】，并写入角色的覆盖表。";
+          hint.textContent = `写下真实原因，保存后这条归因会改为【手动归因】，并写入${name ? "角色" : "会话"}的覆盖表。`;
           const input = document.createElement("textarea");
           input.className = "usage-manual-input";
           input.rows = 2;
@@ -2335,7 +2349,9 @@ window.__ModuleLoader__.load({
               const response = await fetch("/dsh-token-cost-usage/cache-attribution-override", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ character: name, callId: call.id, reason }),
+                body: JSON.stringify(name
+                  ? { character: name, callId: call.id, reason }
+                  : { session: store.sessionId, callId: call.id, reason }),
               });
               const payload = await response.json();
               if (!response.ok || payload?.available !== true) {
@@ -2732,7 +2748,7 @@ window.__ModuleLoader__.load({
             const cost = entry.cost > 0 ? `$${amountText(entry.cost)}` : "无价目";
             return legendItem(entry.color, `${entry.label} · ${entry.count} 次 · ${cost}`);
           });
-          legend.append(legendGroup("当前层模型", modelItems));
+          legend.append(legendGroup(isDsh ? "模型" : "当前层模型", modelItems));
         }
         // 峰谷时段图例：只对真正按峰谷计价的模型显示；固定价模型不硬套 DeepSeek 的时段。
         const hasPeakCalls = visible.some((call) => call.costWindow === "peak" || call.costWindow === "offPeak");
@@ -2781,7 +2797,9 @@ window.__ModuleLoader__.load({
         const trendLine = `细折线 = 输入的上下文长度变化（不含本次输出），突降处通常是压缩 / 摘要；同一回合的柱子紧挨，回合之间留间隔。`;
         hintItem("柱高", `每次模型请求一根柱，高度是 ${UNIT} 体积（左轴）：未命中缓存的输入 / 命中的缓存 / 思考 / 回答四段堆叠。工具执行本身不单独成柱。纵轴默认只画到 p99.5（且不低于 2×均值），比刻度高的柱子截断并在柱顶标三角，想看到极端值就缩小到底。`);
         hintItem("柱顶与标注", "柱顶不再叠费用/类型文字：工具续调用橙色短横、唤醒用蓝色短横，缓存归因用柱顶色点；归因短标签固定在图表上方两行里（放不下时只留色点），调用类型与费用点击柱子看详情窗口。");
-        hintItem("调用层", "顶部「主意识 / 直觉层 / 全部」切换调用层，默认只画主意识（保持老口径）。切换后图表、KPI、选区统计、预算进度、图例与导出都只包含当前层的调用；直觉层没有 requestDigest，不参与缓存归因，也不显示缓存标签与归因汇总。");
+        if (!isDsh) {
+          hintItem("调用层", "顶部「主意识 / 直觉层 / 全部」切换调用层，默认只画主意识（保持老口径）。切换后图表、KPI、选区统计、预算进度、图例与导出都只包含当前层的调用；直觉层没有 requestDigest，不参与缓存归因，也不显示缓存标签与归因汇总。");
+        }
         hintItem("缓存低命中归因", "汇总条里的每个原因都是按钮：点一下列出该原因的具体调用，可逐条单独高亮并把视图移到它附近、同时打开详情（再点原因取消）；点柱子也直接打开右侧固定悬浮窗（标题栏可拖动，控件行「详情」开关显示/隐藏）。归因短标签固定在图表上方两行里，放不下时只留柱顶色点。");
         hintItem("趋势线", trendLine);
         if (hasCost) {
@@ -2791,7 +2809,7 @@ window.__ModuleLoader__.load({
         }
         hintItem("有效用量", "底部青色条带 = 没命中缓存的输入 + 输出，也就是真正按全价计费的那部分。它只占总量百分之一左右，所以单独占一条带，刻度同样取 p99.5，越界的截断并标三角。");
         if (modelInfo.multi) {
-          hintItem("同层模型", "当前层用到多个模型：柱底细色条标出每次调用的模型，模型切换处画竖向虚线并在顶部标短模型名（挤不下时只留虚线）；下方图例列出每个模型的 provider/model、次数与费用。单模型时不显示这些标记。");
+          hintItem(isDsh ? "模型" : "同层模型", `${isDsh ? "当前视图" : "当前层"}用到多个模型：柱底细色条标出每次调用的模型，模型切换处画竖向虚线并在顶部标短模型名（挤不下时只留虚线）；下方图例列出每个模型的 provider/model、次数与费用。单模型时不显示这些标记。`);
         }
         hintItem("峰谷时段", "只有价目里同时给出不同 peak/offPeak 价格的模型才按峰谷分档（例如 DeepSeek）；扁平单档价模型（例如未配置峰谷的 MiniMax）按固定价显示，不画峰谷背景带。峰谷窗口来自 pricing.json 的 peak.windows / timeZone / holidays，背景带按每条调用自身时刻判定；没有价目的模型不猜时段。");
         hintItem("选区统计", "在**费用带**或**有效用量带**上横向拖动，会在三条带上画出一段半透明选区；上方固定的「区间信息」卡实时给出：费用合计 / 均价 / 占视图费用、有效用量与占选区 token 比例、输入 / 缓存 / 输出、高峰与空闲次数、最贵一次。没有选区时卡片保留占位并显示「—」。只有**柱中心点落在选区里**的调用才计入。反向拖动同样有效，选区不会超出当前可见范围。");

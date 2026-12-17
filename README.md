@@ -1,75 +1,132 @@
+<p align="center">
+  <a href="README.md"><img alt="English" src="https://img.shields.io/badge/English-0969da?style=for-the-badge"></a>
+  <a href="README.zh-CN.md"><img alt="简体中文" src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-6e7781?style=for-the-badge"></a>
+</p>
+
 # dsh-token-cost-usage
 
-Per-call usage panel for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): one bar per model call, a separate cost chart, and a click-through detail window that tells you what that call actually did.
+**Not a total. A trace.**
 
-DSH 的逐次调用用量面板：每次模型调用一根柱，费用单独一条图，点开详情能看到那一次调用到底做了什么。
+A per-call usage and cost panel for DeepSeek Harness. Every model request is one bar; clicking it opens the call's own story — what it read, what it reused, what it reasoned, what it answered, what tools it touched, and what it cost.
 
-> 仓库名、npm 包名都是 `dsh-token-cost-usage`（原名 `dsh-usage-panel` / `dsh-call-usage` 已弃用）。作者暂时没有 npm 账号，所以先只发 GitHub Release，安装用下面的 tarball 链接。
->
-> **0.3.0**：浏览器半边与 Jardias 的 `@local/jardias-usage` 同步。DSH 下数据仍来自宿主会话日志；缓存低命中归因、真实上下文对比和人工归因只在 Jardias 宿主提供相应数据时出现。
+![Usage panel overview](docs/overview.png)
 
-![Per-call usage panel](docs/ThisSession.png)
+*Synthetic demo data: global and selection cards, the three bands, peak / off-peak backgrounds and the model legend.*
 
-## What you get / 你能看到什么
+## Why not just a monthly total?
 
-- **One bar per model call** — stacked context (cache miss / cache hit), reasoning, answer; a thin line on top is the input-context trend (drops = compaction).
-  **每次调用一根柱**：未命中缓存的输入 / 命中的缓存 / 思考 / 回答四段堆叠；细折线是输入上下文趋势（突降通常是压缩/摘要）。
-- **A separate cost chart** — money and tokens have different units, so cost gets its own band with a right-side dollar axis, priced by the model's rate card including **peak / off-peak** when that model has two rates. Fixed-price models keep a fixed rate.
-  **费用单独一条带**：按模型价目表折算；有峰谷两档的模型支持高峰/空闲双价（默认北京时间工作日 9–12、14–18 点），固定价模型不硬套 DeepSeek 时段。
-- **Effective usage strip** — cache-missed input + output: the only part billed at full price, usually ~1% of total tokens, so it gets its own band instead of a one-pixel line.
-  **有效用量条带**：未命中输入 + 输出，真正按全价计费的部分（通常只占总量 1%），单独占一条带。
-- **Robust scales (p99.5)** — all three bands use the same threshold rule, so a single extreme call does not flatten the other hundreds. Outliers are clipped at the top and marked with a small triangle, and the note says how many were clipped.
-  **三条带都用 p99.5 阈值**：一根极端值不会把其余几百根压平；越界的柱子截断并标三角，图注写明截断几根。
-- **Info cards and a selected range** — the global summary and the current selection share one compact card layout; no selection leaves the selection card in place instead of jumping.
-  **信息卡与选区**：全局汇总和当前选区使用同一套紧凑卡片布局；没有选区时仍保留占位，不跳动。
-- **Model bands and peak backgrounds** — when more than one model appears in the current view, continuous runs get model-name capsules and switches get dashed boundaries; models with different peak rates get background bands.
-  **模型胶囊与峰谷背景**：当前视图出现多个模型时，连续区间在柱底显示模型胶囊，切换处画虚线；有峰谷两档价的模型才画峰谷背景带。
-- **Detail window** — click a bar for a fixed side panel with cost breakdown, share / rank / running total, input split, output split, effective usage, context, model, and the call's user message / tool trace / answer. The panel is draggable, has a show/hide toggle, and remembers its last content.
-  **详情窗口**：点击柱子打开固定侧边面板，显示费用分项、占比/排名/累计、输入拆分、输出拆分、有效用量、上下文、模型，以及用户消息 / 工具过程 / 回答；标题栏可拖动，可开关，隐藏后保留最后一份内容。
-- **Optional attribution and layers** — the shared browser code also supports cache miss attribution, real context snapshots and main / instinct layers for Jardias. Those views depend on Jardias data and stay empty under DSH.
-  **可选归因与调用层**：共享浏览器代码还支持缓存低命中归因、真实上下文对比、主意识/直觉层；这些依赖 Jardias 数据，DSH 宿主下不会产生数据。
+A total tells you *how much*. It does not tell you *why*. This panel makes each call a first-class object:
 
-### Scopes / 三个视图
+- **What it read** — input context, cache miss and cache hit are separate.
+- **What it produced** — reasoning and answer are separate segments, not one output number.
+- **What it cost** — every call gets its own cost, priced by the model's own rate card, with peak / off-peak support.
+- **Why the cache missed** — when a call's cache hit is low, the panel compares consecutive requests and names the segment that changed: history append, cache expiry, model or model-parameter switch, permanent-tool change and more.
+- **What happened around it** — user message, assistant answer, tool calls and tool results are kept with the call.
 
-This session / today / this project. “Today” and “this project” merge calls across sessions, read from the persisted session logs; the merged session list is one click away.
+## Highlights
 
-本会话 / 今天 / 本项目。「今天」和「本项目」会跨会话合并调用，数据从落盘的会话日志里读；合并了哪些会话点一下就能看到。
+- **Cache misses now come with a reason** — below 95% hit rate the attribution engine compares request digests reconstructed from the DSH session log and names the changed segment. Cache expiry is only claimed when the cache is truly cold (expired gap and zero cached tokens); if anything hit, segment changes still have to explain the miss. Model changes include provider, model and model parameters; permanent-tool changes are tracked by the tools hash; same-turn switches are judged by the model that actually answered each round.
+- **Unknown causes can be named** — if the rules cannot explain a miss, the detail window opens a manual-attribution editor and remembers the override for that session.
+- **Consecutive requests are compared** — the same detail window shows a readable diff of the current request against the previous one, reconstructed from the session log.
+- **Attribution is a rule file, not a commit** — threshold, expiry, archive ratio, append credibility and label text live in `cache-attribution-rules.json`; edit it and refresh the panel.
+- **A fixed detail window** — click any bar; the panel stays put, can be dragged, hidden / shown, and remembers its last content. No more chasing a hover card.
+- **Cards that do not jump** — global and selection summaries share one layout; selecting a range updates the second card in place.
+- **Model runs are visible** — when the same view contains several models, continuous runs get model-name capsules, switches get dashed boundaries, and a model legend lists calls and cost.
+- **Peak / off-peak belongs to the model** — only models with two rates get a peak background band; flat-price models stay fixed.
+
+## Tour
+
+### 1. The panel at rest
+
+One bar per model call. The bar is stacked from bottom to top: cache-missed input, cached input, reasoning, answer. The thin line is the input-context trend; a drop usually means compaction or archiving. The separate cost band below has its own dollar axis.
+
+### 2. Select a range
+
+Drag across the cost or effective-usage band to mark a range. The second card updates in place with its own call count, cost total and average, share of the whole view, effective usage, input / cache / output split, peak / off-peak / fixed counts and the priciest call. The shaded range follows zoom and pan, and the PNG export names the selection.
+
+![Range selection](docs/selection.png)
+
+*Synthetic demo data: calls #6–#13 selected; the selection card updates in place while the global card stays put.*
+
+### 3. Click any bar
+
+The detail window is a fixed side panel. It shows cost and its breakdown, share / rank / running total, input split with hit rate and delta, output split, effective usage, context, model, and for aggregated views the session. Below that: the tool trace or the user message and answer.
+
+![Fixed detail window](docs/detail-window.png)
+
+*Synthetic demo data: a tool round selected; the fixed window shows the cost breakdown and tool trace.*
+
+### 4. When more than one model appears
+
+Same view, different models: the chart groups continuous runs and labels them with model-name capsules. A dashed line marks each switch, and the model legend gives provider/model, call count and total cost. With a single model the chart stays clean.
+
+![Model runs and switch boundary](docs/model-bands.png)
+
+*Synthetic demo data: switching from `deepseek-flash` to `deepseek-v4-pro` mid-view.*
+
+### 5. Peak / off-peak pricing
+
+The chart reads peak / off-peak metadata from the server. Models with two rates get background bands; fixed-price or unconfigured models do not get DeepSeek's time windows by mistake. Each call's cost is still calculated at its own timestamp.
+
+![Peak and off-peak background bands](docs/peak-window.png)
+
+*Synthetic demo data: calls that cross peak / off-peak boundaries.*
+
+### 6. Why the cache missed
+
+When a call lands under 95% cache hit, the panel compares request digests reconstructed from the session log and attributes the drop. The rules are deliberately conservative: `cache-expired` is only used when the gap exceeds `expireMs` **and** cached tokens are zero; if anything hit, segment changes still have to explain the loss. `model-changed` compares provider, model and model parameters (temperature, top_p, maxTokens, reasoning effort and thinking settings); `tools-changed` watches the permanent tools hash, while temporary tools live in the message block. A same-turn model switch is judged by the model that actually answered each round. Unknown cases can be named in the detail window and the override is stored locally for that session. The summary bar groups calls by reason; clicking a reason highlights all matching bars, and clicking a call opens its details.
+
+![Cache miss attribution](docs/attribution.png)
+
+*Synthetic demo data: one reason selected, the matching call highlighted, and the call picker open.*
+
+### 7. Naming an unknown cause
+
+For a call that cannot be explained by the automatic rules, the detail window opens an editor. Saving a reason turns the call into a manual attribution; the panel reloads and shows the new label and summary count.
+
+![Manual attribution editor](docs/manual-attribution.png)
+
+*Synthetic demo data: an unknown cause opens a manual-attribution editor in the detail window.*
+
+### 8. Comparing consecutive requests
+
+The detail window also shows a readable diff of the current request against the previous one. It compares the system prompt, permanent tools, model/provider and message history, and states what changed and where. This is reconstructed from the session log; no request content leaves the process.
+
+![Request diff summary](docs/context-diff.png)
+
+*Synthetic demo data: the detail window shows a readable diff of the current request against the previous one.*
+
+### 9. Scopes, budgets and export
+
+This session / today / this project; today and project merge calls from persisted session logs. A dollar budget can be set per view; the cost card shows a meter and turns red when exceeded (never blocks). Export per-call CSV with BOM or the current chart as a 2× PNG.
 
 ![Today scope across sessions](docs/today.png)
 
+*Synthetic demo data: calls merged from three sessions.*
+
 ![Project scope](docs/ThisProject.png)
 
-### Budget and export / 预算与导出
+*Synthetic demo data: the same calls viewed through the project scope.*
 
-Set a dollar budget per scope — the cost card shows a meter and turns red when exceeded (warning only, never blocks). Export per-call CSV (Excel-friendly, with BOM) or the current chart as a 2× PNG.
+## Install
 
-按视图各设一个美元上限，超了整张卡变红（只提醒，不拦截）；导出逐次明细 CSV（带 BOM，Excel 直接开）或当前视图 2× PNG。
-
-### Detail window / 详情窗口
-
-Cost with its breakdown and price window, share / rank / running total, input split with hit rate and delta, output split, effective usage, window occupancy, model, and for aggregated views the session; below that the tool call trace or the user message and answer.
-
-费用与分项、占比/排名/累计、输入拆分与命中率、输出拆分、有效用量、窗口占用、模型、会话；下面接着工具过程或用户消息与回答。
-
-## Install / 安装
-
-从 GitHub Release 装（当前可用，已验证）：
+From GitHub Release:
 
 ```bash
-dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.3.0/dsh-token-cost-usage-0.3.0.tgz
+dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.3.1/dsh-token-cost-usage-0.3.1.tgz
 ```
 
-或者在 DSH 里打开 **插件 / Plugins → 添加插件**，把上面那条 URL 粘进去。
+Or open **Plugins → Add plugin** in DSH and paste the same URL.
 
-装了本地目录做开发时也可以直接指向目录：
+For local development:
 
 ```bash
 dsh plugin --profile web add ./dsh-token-cost-usage-0.3.0.tgz
 ```
 
-> npm 版本待发布：等有 npm 账号后会发成 `dsh-token-cost-usage`，届时可以简写成 `dsh plugin --profile web add dsh-token-cost-usage`。安装来源不会影响功能，只影响升级方式。
+> npm version is not available yet; publish as `dsh-token-cost-usage` once the npm account is ready.
 
-## Configure pricing / 配置价目
+## Configure pricing
 
 `pricing.json` ships with DeepSeek `deepseek-flash` and `deepseek-v4-pro` at official CNY rates (per million tokens), with peak and off-peak entries:
 
@@ -88,17 +145,15 @@ dsh plugin --profile web add ./dsh-token-cost-usage-0.3.0.tgz
 }
 ```
 
-Add other vendors to the same file — the chart itself is model-agnostic (it reads the normalized `usage` fields). A model without a price entry hides the cost layer and shows `—` instead of pretending it is free. Vendors without peak pricing fill `peak` and `offPeak` with the same numbers (or use a flat single-rate model entry); a single model can override the top-level `currency`.
+Add other vendors to the same file — the chart itself is model-agnostic. A model without a price entry hides the cost layer and shows `—`; it is never silently treated as free. A flat price is written as a single `input / cacheRead / cacheWrite / output` entry or as identical `peak` / `offPeak` rates. A single model can override the top-level `currency`.
 
-其他厂商直接往 `models` 里加一条即可，图本身与厂商无关；没有价目的模型只会隐藏费用层并显示「—」，不会按 0 元计。没有峰谷价的厂商把 `peak`/`offPeak` 填成同一组数（或写固定价）；单个模型可以用 `currency` 覆盖顶层货币。
-
-## Limits / 已知边界
+## Limits
 
 - This release targets DSH. Under DSH the panel reads `usage` records from session events; it never talks to a provider and makes no network requests.
-- Cache miss attribution, real-context comparison and manual attribution need Jardias calls/context data. DSH session logs do not provide that data, so those parts of the shared UI do not populate under DSH.
-- Cost is computed from tokens × the rates in `pricing.json`; it is an estimate, not a bill.
+- Cache miss attribution, request-diff summaries and manual overrides are session-scoped; the today / project aggregate views show usage and cost without attribution.
+- Cost is computed from tokens × `pricing.json` rates; it is an estimate, not a bill.
 - "Today" merges sessions **created today** (the current one always included); cross-day sessions may be skipped.
-- Aggregation is capped at 24 sessions / 4000 calls per view; the panel says when it truncated.
+- Aggregation is capped at 24 sessions / 4000 calls per view; the panel says when it was truncated.
 - Chinese public-holiday dates are not shipped; fill `holidays` with `["2027-01-01", …]` if peak pricing should skip them.
 
 ## License
