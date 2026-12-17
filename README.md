@@ -113,7 +113,7 @@ This session / today / this project; today and project merge calls from persiste
 From GitHub Release:
 
 ```bash
-dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.3.1/dsh-token-cost-usage-0.3.1.tgz
+dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.4.0/dsh-token-cost-usage-0.4.0.tgz
 ```
 
 Or open **Plugins → Add plugin** in DSH and paste the same URL.
@@ -121,10 +121,17 @@ Or open **Plugins → Add plugin** in DSH and paste the same URL.
 For local development:
 
 ```bash
-dsh plugin --profile web add ./dsh-token-cost-usage-0.3.0.tgz
+dsh plugin --profile web add ./dsh-token-cost-usage-0.4.0.tgz
 ```
 
 > npm version is not available yet; publish as `dsh-token-cost-usage` once the npm account is ready.
+
+### Jardias role attribution
+
+If you use the Jardias role integration, point `CHARACTER_ROOT` at Jardias's
+`character_data` directory. Role cache attribution then reads the host runtime
+files under `runtime/<character-root-name>/<role>/`; it is independent of the
+Jardias application package.
 
 ## Configure pricing
 

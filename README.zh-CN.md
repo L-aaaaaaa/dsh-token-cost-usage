@@ -113,7 +113,7 @@
 从 GitHub Release 安装：
 
 ```bash
-dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.3.1/dsh-token-cost-usage-0.3.1.tgz
+dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.4.0/dsh-token-cost-usage-0.4.0.tgz
 ```
 
 或者在 DSH 里打开 **插件 → 添加插件**，把同一个 URL 粘进去。
@@ -121,10 +121,16 @@ dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/r
 本地开发可以直接安装本地 tarball：
 
 ```bash
-dsh plugin --profile web add ./dsh-token-cost-usage-0.3.0.tgz
+dsh plugin --profile web add ./dsh-token-cost-usage-0.4.0.tgz
 ```
 
 > npm 版本待发布：等有 npm 账号后会发成 `dsh-token-cost-usage`。
+
+### 佳递叶思角色归因
+
+如果使用佳递叶思角色归因，把 `CHARACTER_ROOT` 指向佳递叶思的 `character_data`
+目录。角色缓存归因会读取宿主运行时目录 `runtime/<角色根目录名>/<角色>/`，
+不依赖佳递叶思应用包本身。
 
 ## 配置价目
 

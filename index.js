@@ -4,7 +4,7 @@
  * 精确路由：
  * - `GET /dsh-token-cost-usage/ping` 健康探针；
  * - `GET /dsh-token-cost-usage/series?session=<id>&scope=session|today|project` 读出每次模型调用的用量。
- * - `GET /dsh-token-cost-usage/cache-attribution?character=<角色>` 读 calls.jsonl 做缓存归因；
+ * - `GET /dsh-token-cost-usage/cache-attribution?character=<角色>` 读 runtime/<角色根目录名>/<角色>/calls.jsonl 做缓存归因；
  * - `GET /dsh-token-cost-usage/pricing` 只发峰谷时段元数据（窗口 / 时区 / 节假日）。
  *
  * 会话数据来自宿主标准服务：`sessions`（内存里的活会话）优先，跨会话聚合再借助
@@ -17,7 +17,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { applyAttributionOverrides, attributeCacheMisses } from "./cache-attribution.js";
@@ -668,22 +668,28 @@ function characterDataRoot() {
   return resolve(process.cwd(), "character_data");
 }
 
-/** 角色名来自 URL，必须挡掉路径穿越；只允许落在角色根目录之内。 */
+/** 角色运行时根目录：角色数据根目录的兄弟 runtime/<角色根目录名>/。 */
+function roleRuntimeRoot() {
+  const root = characterDataRoot();
+  return join(dirname(root), "runtime", basename(root));
+}
+
+/** 角色名来自 URL，必须挡掉路径穿越；只允许落在角色 runtime 根目录之内。 */
 function callsFileOf(character) {
   const name = String(character ?? "").trim();
   if (name.length === 0) return null;
-  const root = characterDataRoot();
+  const root = roleRuntimeRoot();
   const directory = resolve(root, name);
   const inside = relative(root, directory);
   if (inside.length === 0 || inside.startsWith("..") || /[\\/]/.test(name)) return null;
   return join(directory, "calls.jsonl");
 }
 
-/** 角色目录（和 callsFileOf 同样的路径穿越校验）。 */
-function characterDirectoryOf(character) {
+/** 角色 runtime 目录（和 callsFileOf 同样的路径穿越校验）。 */
+function characterRuntimeDirectoryOf(character) {
   const name = String(character ?? "").trim();
   if (name.length === 0) return null;
-  const root = characterDataRoot();
+  const root = roleRuntimeRoot();
   const directory = resolve(root, name);
   const inside = relative(root, directory);
   if (inside.length === 0 || inside.startsWith("..") || /[\\/]/.test(name)) return null;
@@ -710,9 +716,9 @@ function cacheRulesOf() {
   return cacheRulesState.rules;
 }
 
-/** 角色目录下的人工复核覆盖：call id → 覆盖项；坏文件按无覆盖处理。 */
+/** 角色 runtime 目录下的人工复核覆盖：call id → 覆盖项；坏文件按无覆盖处理。 */
 function overridesOf(character) {
-  const directory = characterDirectoryOf(character);
+  const directory = characterRuntimeDirectoryOf(character);
   if (directory === null) return {};
   try {
     const parsed = JSON.parse(readFileSync(join(directory, "cache-attribution-overrides.json"), "utf8"));
@@ -807,9 +813,9 @@ function cacheAttributionOf(character) {
   };
 }
 
-/** 某次请求的上下文快照文件：<角色>/context-snapshots/<turnId>/round-<round>-request.{json,md}。 */
+/** 某次请求的上下文快照文件：runtime/<角色根目录名>/<角色>/context-snapshots/<turnId>/round-<round>-request.{json,md}。 */
 function snapshotFilesOf(character, turnId, round) {
-  const directory = characterDirectoryOf(character);
+  const directory = characterRuntimeDirectoryOf(character);
   if (directory === null) return null;
   const turn = String(turnId ?? "").trim();
   if (turn.length === 0 || turn.includes("/") || turn.includes("\\") || turn.includes("..")) return null;
@@ -1217,7 +1223,7 @@ export function apply(ctx) {
           sendJson(response, 200, { available: true, session, callId, override });
           return;
         }
-        const directory = characterDirectoryOf(character);
+        const directory = characterRuntimeDirectoryOf(character);
         if (directory === null) {
           sendJson(response, 400, { available: false, reason: "角色名不合法" });
           return;
