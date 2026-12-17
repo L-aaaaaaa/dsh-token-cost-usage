@@ -1,9 +1,11 @@
 /**
  * 用量统计的服务端半边。
  *
- * 两条精确路由：
+ * 精确路由：
  * - `GET /dsh-token-cost-usage/ping` 健康探针；
  * - `GET /dsh-token-cost-usage/series?session=<id>&scope=session|today|project` 读出每次模型调用的用量。
+ * - `GET /dsh-token-cost-usage/cache-attribution?character=<角色>` 读 calls.jsonl 做缓存归因；
+ * - `GET /dsh-token-cost-usage/pricing` 只发峰谷时段元数据（窗口 / 时区 / 节假日）。
  *
  * 会话数据来自宿主标准服务：`sessions`（内存里的活会话）优先，跨会话聚合再借助
  * `sessionPersistence.list/open` 读已落盘的会话。两者都不可用时接口返回
@@ -14,8 +16,10 @@
  * pricing.json 可覆盖价目、窗口、节假日与美元汇率。
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { applyAttributionOverrides, attributeCacheMisses } from "./cache-attribution.js";
+import { hasPeakPricing, peakWindowOf, sanitizePricing } from "./usage-pricing.js";
 
 const PACKAGE = "dsh-token-cost-usage";
 
@@ -28,6 +32,23 @@ function sendJson(response, status, payload) {
     "cache-control": "no-store",
   });
   response.end(JSON.stringify(payload));
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+async function readJsonBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) throw new Error("请求体过大");
+    chunks.push(buffer);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (raw.length === 0) return {};
+  const parsed = JSON.parse(raw);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请求体必须是 JSON 对象");
+  return parsed;
 }
 
 /** 宿主对会话 id 的写法不完全一致：带不带 `session-` 前缀都试一遍。 */
@@ -49,6 +70,8 @@ const AGGREGATE_RESULT_LIMIT = 200;
 /** 单次请求最多合并的会话数与调用数。 */
 const MAX_SESSIONS = 24;
 const MAX_CALLS = 4000;
+/** 缓存归因一次最多读这么多调用：calls.jsonl 通常几百行，5000 足够覆盖。 */
+const MAX_ATTRIBUTION_CALLS = 5000;
 
 function clip(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
@@ -169,41 +192,9 @@ function pricingOf() {
   return table;
 }
 
-/** 北京时间 = UTC+8（无夏令时）；返回小时、分钟、星期（0=周日）与日期键。 */
-function beijingOf(timeMs) {
-  const shifted = new Date(timeMs + 8 * 3_600_000);
-  const year = shifted.getUTCFullYear();
-  const month = shifted.getUTCMonth() + 1;
-  const day = shifted.getUTCDate();
-  const key = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  return {
-    minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
-    weekday: shifted.getUTCDay(),
-    dayKey: key,
-  };
-}
-
-function minutesOfClock(text) {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(String(text ?? "").trim());
-  if (!match) return null;
-  return Number(match[1]) * 60 + Number(match[2]);
-}
-
-/** 这一次调用落在高峰还是空闲时段。 */
+/** 这一次调用落在高峰还是空闲时段（与 client.js 内联的判定规则一致）。 */
 function windowOf(timeMs) {
-  const pricing = pricingOf();
-  const peak = pricing.peak ?? {};
-  const moment = beijingOf(Number.isFinite(timeMs) ? timeMs : Date.now());
-  if (pricing.holidays.includes(moment.dayKey)) return "offPeak";
-  if (peak.weekdaysOnly !== false && (moment.weekday === 0 || moment.weekday === 6)) return "offPeak";
-  const windows = Array.isArray(peak.windows) ? peak.windows : [];
-  for (const window of windows) {
-    const start = minutesOfClock(window?.[0]);
-    const end = minutesOfClock(window?.[1]);
-    if (start === null || end === null) continue;
-    if (moment.minutes >= start && moment.minutes < end) return "peak";
-  }
-  return "offPeak";
+  return peakWindowOf(timeMs, pricingOf());
 }
 
 function priceOf(provider, model) {
@@ -221,6 +212,21 @@ function priceOf(provider, model) {
   return { peak: toUsd("peak"), offPeak: toUsd("offPeak") };
 }
 
+/** 某个模型的价格条目；没有配置价目的模型返回 null。 */
+function priceEntryOf(provider, model) {
+  const table = pricingOf();
+  return table.models[`${provider}/${model}`] ?? table.models[model] ?? null;
+}
+
+/** 价目元数据里只暴露每个模型的峰谷模式（不暴露价格）：peak=峰谷两档，fixed=固定价。 */
+function modelWindowModesOf() {
+  const modes = {};
+  for (const [key, entry] of Object.entries(pricingOf().models)) {
+    modes[key] = hasPeakPricing(entry) ? "peak" : "fixed";
+  }
+  return modes;
+}
+
 /**
  * 一次调用的美元费用，带分项与所在时段。
  * 宿主以后真返回金额时直接用它，不再按单价折算。
@@ -230,10 +236,17 @@ function costOf(provider, model, usage, timeMs) {
   if (Number.isFinite(provided) && provided > 0) {
     return { costUsd: provided, window: "fixed", parts: null };
   }
+  const entry = priceEntryOf(provider, model);
   const pair = priceOf(provider, model);
-  if (!pair) return { costUsd: 0, window: "unknown", parts: null };
-  const window = windowOf(timeMs);
-  const unit = pair[window] ?? pair.offPeak ?? pair.peak ?? {};
+  if (!entry || !pair) return { costUsd: 0, window: "unknown", parts: null };
+  // 峰谷是模型价目自己的属性：只有 peak/offPeak 两档价不同时才按时段切换；
+  // 扁平价（含 MiniMax 等不区分峰谷的模型）全天同一档，并标记 fixed。
+  const window = hasPeakPricing(entry) ? windowOf(timeMs) : "fixed";
+  const unit = window === "peak"
+    ? (pair.peak ?? pair.offPeak ?? {})
+    : window === "offPeak"
+      ? (pair.offPeak ?? pair.peak ?? {})
+      : (pair.offPeak ?? pair.peak ?? {});
   const input = Math.max(0, Number(usage.inputTokens ?? 0));
   const cacheRead = Math.max(0, Number(usage.cacheReadTokens ?? 0));
   const cacheWrite = Math.max(0, Number(usage.cacheWriteTokens ?? 0));
@@ -508,6 +521,361 @@ function normalizePath(value) {
   return String(value ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
+// ---- 缓存命中归因（只读 calls.jsonl） ------------------------------------
+
+/**
+ * 角色数据根目录。佳递叶思用 CHARACTER_ROOT；插件跑在同一个进程里，能直接拿到。
+ * 其它宿主没有这个变量时退回 <cwd>/character_data。
+ */
+function characterDataRoot() {
+  const configured = process.env.CHARACTER_ROOT;
+  if (typeof configured === "string" && configured.trim().length > 0) return resolve(configured.trim());
+  return resolve(process.cwd(), "character_data");
+}
+
+/** 角色名来自 URL，必须挡掉路径穿越；只允许落在角色根目录之内。 */
+function callsFileOf(character) {
+  const name = String(character ?? "").trim();
+  if (name.length === 0) return null;
+  const root = characterDataRoot();
+  const directory = resolve(root, name);
+  const inside = relative(root, directory);
+  if (inside.length === 0 || inside.startsWith("..") || /[\\/]/.test(name)) return null;
+  return join(directory, "calls.jsonl");
+}
+
+/** 角色目录（和 callsFileOf 同样的路径穿越校验）。 */
+function characterDirectoryOf(character) {
+  const name = String(character ?? "").trim();
+  if (name.length === 0) return null;
+  const root = characterDataRoot();
+  const directory = resolve(root, name);
+  const inside = relative(root, directory);
+  if (inside.length === 0 || inside.startsWith("..") || /[\\/]/.test(name)) return null;
+  return directory;
+}
+
+/** 可编辑规则：阈值、过期时间与标签文案；文件改动按 mtime 生效，无需改代码。 */
+let cacheRulesState = { mtimeMs: -1, size: -1, rules: {} };
+function cacheRulesOf() {
+  const path = join(import.meta.dirname, "cache-attribution-rules.json");
+  try {
+    const stat = statSync(path);
+    if (stat.mtimeMs !== cacheRulesState.mtimeMs || stat.size !== cacheRulesState.size) {
+      const parsed = JSON.parse(readFileSync(path, "utf8"));
+      cacheRulesState = {
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        rules: parsed !== null && typeof parsed === "object" ? parsed : {},
+      };
+    }
+  } catch {
+    cacheRulesState = { mtimeMs: -1, size: -1, rules: {} };
+  }
+  return cacheRulesState.rules;
+}
+
+/** 角色目录下的人工复核覆盖：call id → 覆盖项；坏文件按无覆盖处理。 */
+function overridesOf(character) {
+  const directory = characterDirectoryOf(character);
+  if (directory === null) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(join(directory, "cache-attribution-overrides.json"), "utf8"));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 按 mtime + size 缓存：同一份 calls.jsonl 不重复解析。 */
+const callsFileCache = new Map();
+
+function readCallsFile(path) {
+  let stat;
+  try {
+    stat = statSync(path);
+  } catch {
+    return null;
+  }
+  const cached = callsFileCache.get(path);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.events;
+  const lines = readFileSync(path, "utf8").split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const events = [];
+  for (const line of lines.slice(-MAX_ATTRIBUTION_CALLS)) {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed !== null && typeof parsed === "object") events.push(parsed);
+    } catch {
+      // 单行坏掉不影响其它行；回放脚本会把坏行单独报出来。
+    }
+  }
+  callsFileCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, events });
+  if (callsFileCache.size > 32) {
+    const oldest = callsFileCache.keys().next().value;
+    if (oldest !== undefined) callsFileCache.delete(oldest);
+  }
+  return events;
+}
+
+/**
+ * 一次归因结果。客户端只拿得到标记、原因和段长度，不拿消息正文（digest 里的 preview
+ * 留在服务端，避免把角色上下文发到浏览器）。
+ */
+function cacheAttributionOf(character) {
+  const path = callsFileOf(character);
+  if (path === null) return { available: false, reason: "角色名不合法" };
+  const events = readCallsFile(path);
+  if (events === null) return { available: false, reason: `找不到 ${character} 的 calls.jsonl` };
+  if (events.length === 0) return { available: true, character, calls: 0, low: [], summary: { low: 0, attributed: 0, normal: 0, unknown: 0, red: 0, byLabel: {} } };
+  const result = attributeCacheMisses(events, cacheRulesOf());
+  applyAttributionOverrides(result, overridesOf(character));
+  return {
+    available: true,
+    character,
+    calls: result.total,
+    threshold: result.threshold,
+    low: result.low,
+    summary: result.summary,
+  };
+}
+
+/** 某次请求的上下文快照文件：<角色>/context-snapshots/<turnId>/round-<round>-request.{json,md}。 */
+function snapshotFilesOf(character, turnId, round) {
+  const directory = characterDirectoryOf(character);
+  if (directory === null) return null;
+  const turn = String(turnId ?? "").trim();
+  if (turn.length === 0 || turn.includes("/") || turn.includes("\\") || turn.includes("..")) return null;
+  const roundNumber = Number(round);
+  if (!Number.isInteger(roundNumber) || roundNumber < 1 || roundNumber > 1000) return null;
+  const snapshotDirectory = resolve(directory, "context-snapshots", turn);
+  const inside = relative(directory, snapshotDirectory);
+  if (inside.length === 0 || inside.startsWith("..")) return null;
+  return {
+    jsonPath: join(snapshotDirectory, `round-${roundNumber}-request.json`),
+    markdownPath: join(snapshotDirectory, `round-${roundNumber}.md`),
+  };
+}
+
+/** 一次调用的上下文快照状态（不存在时返回原因，不抛错）。 */
+function snapshotInfoOf(character, event) {
+  const files = snapshotFilesOf(character, event?.turnId, event?.round);
+  const base = {
+    id: String(event?.id ?? ""),
+    turnId: String(event?.turnId ?? ""),
+    round: Number(event?.round ?? 0),
+    at: String(event?.at ?? ""),
+    kind: String(event?.kind ?? ""),
+  };
+  if (files === null) {
+    return { ...base, snapshotAvailable: false, error: "快照路径不合法或缺少 turnId/round" };
+  }
+  let document = null;
+  let error = "";
+  try {
+    document = JSON.parse(readFileSync(files.jsonPath, "utf8"));
+  } catch {
+    error = "没有找到这次请求的上下文快照（可能生成于快照功能之前、快照被清理，或本轮没有写快照）";
+  }
+  return {
+    ...base,
+    snapshotAvailable: document !== null,
+    document,
+    snapshotPath: files.jsonPath,
+    markdownPath: files.markdownPath,
+    markdownAvailable: existsSync(files.markdownPath),
+    ...(error ? { error } : {}),
+  };
+}
+
+function previewText(value, limit = 80) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+function toolNameOf(tool) {
+  const fn = tool && typeof tool === "object"
+    ? (tool.function && typeof tool.function === "object" ? tool.function : tool)
+    : {};
+  return String(fn.name ?? "").trim() || "(未命名工具)";
+}
+
+/** 对比常驻工具（tools 字段）的列表：区分末尾追加、删除与中间修改。 */
+function analyzeTools(previousDoc, currentDoc) {
+  const previous = Array.isArray(previousDoc?.tools) ? previousDoc.tools : [];
+  const current = Array.isArray(currentDoc?.tools) ? currentDoc.tools : [];
+  if (JSON.stringify(previous) === JSON.stringify(current)) return { changed: false };
+  const previousNames = previous.map(toolNameOf);
+  const currentNames = current.map(toolNameOf);
+  const previousByName = new Map(previous.map((tool, index) => [previousNames[index], JSON.stringify(tool)]));
+  const currentByName = new Map(current.map((tool, index) => [currentNames[index], JSON.stringify(tool)]));
+  const added = currentNames.filter((name) => !previousByName.has(name));
+  const removed = previousNames.filter((name) => !currentByName.has(name));
+  const modified = currentNames.filter((name) => previousByName.has(name) && previousByName.get(name) !== currentByName.get(name));
+  let prefix = 0;
+  while (prefix < previous.length && prefix < current.length && JSON.stringify(previous[prefix]) === JSON.stringify(current[prefix])) prefix += 1;
+  if (prefix === previous.length && current.length > previous.length) {
+    return {
+      changed: true,
+      prefixTools: prefix,
+      added,
+      removed,
+      modified,
+      summary: `常驻工具在列表末尾追加了 ${current.length - previous.length} 个：${added.join("、")}；前 ${previous.length} 个工具未变（其前缀仍可复用），从追加位置起后续内容需要重算，属预期。`,
+    };
+  }
+  if (prefix === current.length && previous.length > current.length) {
+    return {
+      changed: true,
+      prefixTools: prefix,
+      added,
+      removed,
+      modified,
+      summary: `常驻工具删除了末尾 ${previous.length - current.length} 个：${removed.join("、")}；前 ${current.length} 个工具未变（其前缀仍可复用），之后的缓存需要重算，属预期。`,
+    };
+  }
+  const changedNames = [...new Set([...modified, ...added, ...removed])];
+  const firstPrev = previous[prefix] ? toolNameOf(previous[prefix]) : "";
+  const firstCur = current[prefix] ? toolNameOf(current[prefix]) : "";
+  const parts = [];
+  if (modified.length > 0) parts.push(`修改了 ${modified.join("、")}`);
+  if (added.length > 0) parts.push(`新增了 ${added.join("、")}`);
+  if (removed.length > 0) parts.push(`删除了 ${removed.join("、")}`);
+  let detail = "";
+  if (modified.length > 0 && modified[0] === firstCur) {
+    const oldTool = previous[prefix];
+    const newTool = current[prefix];
+    const oldFn = oldTool?.function ?? oldTool ?? {};
+    const newFn = newTool?.function ?? newTool ?? {};
+    if (String(oldFn.description ?? "") !== String(newFn.description ?? "")) {
+      detail = `（${firstCur} 描述：${previewText(oldFn.description, 50)} → ${previewText(newFn.description, 50)}）`;
+    }
+  }
+  return {
+    changed: true,
+    prefixTools: prefix,
+    added,
+    removed,
+    modified,
+    summary: `常驻工具从第 ${prefix + 1} 个${firstCur || firstPrev ? `（${firstCur || firstPrev}）` : ""}起发生变化：${parts.join("、")}${detail}；前面 ${prefix} 个工具未变，从该位置起后续（含消息）需要重算，常驻工具变化属预期${changedNames.length === 0 ? "（顺序或参数变化）" : ""}。`,
+  };
+}
+
+function flattenMessages(doc) {
+  const messages = Array.isArray(doc?.messages) ? doc.messages : [];
+  let text = "";
+  const parts = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index] ?? {};
+    const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "");
+    const chunk = `[${String(message.role ?? "")}]\n${content}\n`;
+    const heading = /^\s*#\s+([^\n]+)/.exec(content);
+    parts.push({
+      index,
+      role: String(message.role ?? ""),
+      label: heading ? heading[1].trim() : "",
+      start: text.length,
+      end: text.length + chunk.length,
+    });
+    text += chunk;
+  }
+  return { text, parts };
+}
+
+/** 对比两份消息正文：给出相对上次上下文的百分比位置、操作类型与一句话摘要。 */
+function analyzeMessages(previousDoc, currentDoc) {
+  const previous = flattenMessages(previousDoc);
+  const current = flattenMessages(currentDoc);
+  if (previous.text === current.text) return { changed: false };
+  const previousChars = previous.text.length;
+  const currentChars = current.text.length;
+  const shorter = Math.min(previousChars, currentChars);
+  let common = 0;
+  while (common < shorter && previous.text[common] === current.text[common]) common += 1;
+  const atPreviousEnd = common === previousChars;
+  const atCurrentEnd = common === currentChars;
+  let operation = "replace";
+  if (atPreviousEnd && currentChars > previousChars) operation = "append";
+  else if (atCurrentEnd && previousChars > currentChars) operation = "remove";
+  const probe = common > 0 ? common - 1 : 0;
+  const part = previous.parts.find((item) => probe >= item.start && probe < item.end) ?? previous.parts.at(-1);
+  const messageIndex = part ? part.index + 1 : 0;
+  const role = part ? part.role : "";
+  const blockLabel = part ? part.label : "";
+  const positionRatio = previousChars > 0 ? common / previousChars : 0;
+  const percent = (positionRatio * 100).toFixed(1);
+  const addedChars = Math.max(0, currentChars - previousChars);
+  const removedChars = Math.max(0, previousChars - currentChars);
+  const addedSnippet = operation === "append" ? previewText(current.text.slice(common, common + 80)) : "";
+  const changedSnippet = operation === "replace" ? previewText(current.text.slice(common, common + 80)) : "";
+  let summary;
+  if (operation === "append") {
+    summary = `消息正文在上次约 ${percent}% 处之后追加了 ${addedChars} 字，前面的 ${common} 字一致${addedSnippet ? `；新增开头：「${addedSnippet}」` : ""}。`;
+  } else if (operation === "remove") {
+    summary = `消息正文在上次约 ${percent}% 处删除了约 ${removedChars} 字，前面的 ${common} 字一致。`;
+  } else {
+    summary = `消息正文在上次约 ${percent}% 处开始变化，前 ${common} 字一致${changedSnippet ? `；差异开头：「${changedSnippet}」` : ""}。`;
+  }
+  return {
+    changed: true,
+    previousChars,
+    currentChars,
+    commonPrefixChars: common,
+    positionRatio: Math.round(positionRatio * 10000) / 10000,
+    operation,
+    messageIndex,
+    role,
+    blockLabel,
+    summary,
+  };
+}
+
+function analyzeContextPair(previousEvent, currentEvent, previousDoc, currentDoc) {
+  const parts = [];
+  const previousModel = `${previousEvent?.provider ? `${previousEvent.provider}/` : ""}${previousEvent?.model ?? ""}`;
+  const currentModel = `${currentEvent?.provider ? `${currentEvent.provider}/` : ""}${currentEvent?.model ?? ""}`;
+  const modelChanged = Boolean(previousModel && currentModel && previousModel !== currentModel);
+  if (modelChanged) parts.push(`模型/供应商从 ${previousModel} 变为 ${currentModel}`);
+  const tools = analyzeTools(previousDoc, currentDoc);
+  if (tools.changed) parts.push(tools.summary);
+  const messages = analyzeMessages(previousDoc, currentDoc);
+  if (messages.changed) parts.push(messages.summary);
+  if (parts.length === 0) parts.push("两份快照中的常驻工具与消息正文完全一致（差异可能来自请求参数或元数据）。");
+  return {
+    modelChanged,
+    previousModel,
+    currentModel,
+    tools,
+    messages,
+    summary: parts.join("；"),
+  };
+}
+
+/** 某次低命中调用与上一次调用的两份真实上下文快照，供面板/模型/脚本进一步比对。 */
+function cacheContextOf(character, currentId) {
+  const path = callsFileOf(character);
+  if (path === null) return { available: false, reason: "角色名不合法" };
+  const events = readCallsFile(path);
+  if (events === null) return { available: false, reason: `找不到 ${character} 的 calls.jsonl` };
+  const roleEvents = events.filter((event) => event?.lane !== "instinct" && event?.kind !== "instinct");
+  const index = roleEvents.findIndex((event) => String(event.id ?? "") === String(currentId ?? ""));
+  if (index === -1) return { available: false, reason: "找不到这次调用（id 不匹配）" };
+  const current = roleEvents[index];
+  const previous = index > 0 ? roleEvents[index - 1] : null;
+  const currentInfo = snapshotInfoOf(character, current);
+  const previousInfo = previous ? snapshotInfoOf(character, previous) : null;
+  const analysis = currentInfo.document && previousInfo?.document
+    ? analyzeContextPair(previous, current, previousInfo.document, currentInfo.document)
+    : null;
+  return {
+    available: true,
+    character,
+    currentId: String(current.id ?? ""),
+    current: currentInfo,
+    previous: previousInfo,
+    ...(analysis ? { analysis } : {}),
+  };
+}
+
 /**
  * 会话视图：一个会话的全部调用。
  * 聚合视图：`today`（今天的调用）与 `project`（同一工作目录下的会话）。
@@ -612,7 +980,151 @@ export function apply(ctx) {
       }
     },
   });
+
+  register({
+    kind: "exact",
+    path: "/dsh-token-cost-usage/cache-attribution",
+    auth: "anonymous",
+    handler(request, response) {
+      try {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const character = (url.searchParams.get("character") ?? "").trim();
+        sendJson(response, 200, cacheAttributionOf(character));
+      } catch (error) {
+        sendJson(response, 200, { available: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+
+  register({
+    kind: "exact",
+    path: "/dsh-token-cost-usage/cache-attribution-override",
+    auth: "anonymous",
+    async handler(request, response) {
+      try {
+        if (request.method !== "POST") {
+          sendJson(response, 405, { available: false, reason: "只接受 POST" });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const character = String(body.character ?? "").trim();
+        const callId = String(body.callId ?? "").trim();
+        const reason = String(body.reason ?? "").trim().slice(0, 2000);
+        const directory = characterDirectoryOf(character);
+        if (directory === null) {
+          sendJson(response, 400, { available: false, reason: "角色名不合法" });
+          return;
+        }
+        if (callId.length === 0) {
+          sendJson(response, 400, { available: false, reason: "缺少调用 id" });
+          return;
+        }
+        if (reason.length === 0) {
+          sendJson(response, 400, { available: false, reason: "请填写归因原因" });
+          return;
+        }
+        const callsPath = callsFileOf(character);
+        const events = callsPath ? readCallsFile(callsPath) : null;
+        if (!Array.isArray(events) || !events.some((event) => String(event?.id ?? "") === callId)) {
+          sendJson(response, 404, { available: false, reason: "找不到这次调用（id 不匹配）" });
+          return;
+        }
+        const overridePath = join(directory, "cache-attribution-overrides.json");
+        let overrides = {};
+        try {
+          const parsed = JSON.parse(readFileSync(overridePath, "utf8"));
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) overrides = parsed;
+        } catch {
+          // 文件还不存在或损坏时从空覆盖表开始。
+        }
+        const override = {
+          label: "manual",
+          text: "【手动归因】",
+          short: "手动归因",
+          tone: "warn",
+          reason,
+          by: "user",
+          at: new Date().toISOString(),
+        };
+        overrides[callId] = override;
+        writeFileSync(overridePath, `${JSON.stringify(overrides, null, 2)}\n`, "utf8");
+        sendJson(response, 200, { available: true, callId, override });
+      } catch (error) {
+        sendJson(response, 400, { available: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+
+  register({
+    kind: "exact",
+    path: "/dsh-token-cost-usage/context-file",
+    auth: "anonymous",
+    handler(request, response) {
+      try {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const character = (url.searchParams.get("character") ?? "").trim();
+        const turnId = (url.searchParams.get("turnId") ?? "").trim();
+        const round = Number(url.searchParams.get("round") ?? "0");
+        const format = (url.searchParams.get("format") ?? "md").trim() === "json" ? "json" : "md";
+        const files = snapshotFilesOf(character, turnId, round);
+        if (files === null) {
+          sendJson(response, 400, { available: false, reason: "角色名/ turnId / round 不合法" });
+          return;
+        }
+        const path = format === "json" ? files.jsonPath : files.markdownPath;
+        if (!existsSync(path)) {
+          sendJson(response, 404, { available: false, reason: "快照文件不存在" });
+          return;
+        }
+        const body = readFileSync(path);
+        response.writeHead(200, {
+          "content-type": format === "json" ? "application/json; charset=utf-8" : "text/markdown; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        response.end(body);
+      } catch (error) {
+        sendJson(response, 500, { available: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+
+  register({
+    kind: "exact",
+    path: "/dsh-token-cost-usage/cache-context",
+    auth: "anonymous",
+    handler(request, response) {
+      try {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const character = (url.searchParams.get("character") ?? "").trim();
+        const currentId = (url.searchParams.get("currentId") ?? "").trim();
+        sendJson(response, 200, cacheContextOf(character, currentId));
+      } catch (error) {
+        sendJson(response, 200, { available: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
+
+  register({
+    kind: "exact",
+    path: "/dsh-token-cost-usage/pricing",
+    auth: "anonymous",
+    handler(_request, response) {
+      try {
+        const meta = sanitizePricing(pricingOf());
+        sendJson(response, 200, {
+          available: true,
+          // 摊平的字段方便客户端直接读；peak 里是同一份数据，兼容按组读取。
+          windows: meta.peak.windows,
+          timeZone: meta.peak.timeZone,
+          weekdaysOnly: meta.peak.weekdaysOnly,
+          holidays: meta.holidays,
+          peak: meta.peak,
+          // 每个模型是否按峰谷计价；客户端据此决定是否显示峰谷标签与背景带。
+          modelWindows: modelWindowModesOf(),
+        });
+      } catch (error) {
+        sendJson(response, 200, { available: false, reason: error instanceof Error ? error.message : String(error) });
+      }
+    },
+  });
 }
-
-
-

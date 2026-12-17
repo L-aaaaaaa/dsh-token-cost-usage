@@ -1,0 +1,17 @@
+{
+  "threshold": 0.95,
+  "expireMs": 3600000,
+  "archiveDropRatio": 0.05,
+  "appendCredibleFloor": 0.5,
+  "labels": {
+    "system-prompt": { "text": "【系统提示词变更】", "short": "系统提示词", "tone": "warn" },
+    "archive": { "text": "【归档】", "short": "归档", "tone": "warn" },
+    "history-append": { "text": "【历史追加】", "short": "历史追加", "tone": "normal" },
+    "tail-append": { "text": "【尾部追加】", "short": "尾部追加", "tone": "normal" },
+    "cache-expired": { "text": "【缓存过期】", "short": "缓存过期", "tone": "normal" },
+    "model-changed": { "text": "【模型变化】", "short": "模型变化", "tone": "warn" },
+    "tools-changed": { "text": "【常驻工具变更】", "short": "常驻工具", "tone": "normal" },
+    "manual": { "text": "【手动归因】", "short": "手动归因", "tone": "warn" },
+    "unknown": { "text": "【缓存命中率降低原因未知】", "short": "原因未知", "tone": "danger" }
+  }
+}

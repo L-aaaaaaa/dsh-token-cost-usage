@@ -1,6 +1,5 @@
-# 用量面板：浏览器半边画图，服务端注册两条只读路由（存活探针 + 取数）。
+# 用量面板：浏览器半边画图，服务端注册探针、取数、价目元数据和共享归因路由。
 - insert:
     - id: dsh-token-cost-usage
       name: 'dsh-token-cost-usage'
-
 

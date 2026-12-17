@@ -1,8 +1,8 @@
 {
   "name": "dsh-token-cost-usage",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
-  "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart priced by DeepSeek's peak and off-peak rates, session / today / project scopes, budget alerts, and CSV / PNG export.",
+  "description": "Per-call usage and cost panel for DSH: stacked token bars, a separate cost chart with peak and off-peak rates, model bands, info cards and a detail window, session / today / project scopes, budget alerts, and CSV / PNG export.",
   "license": "MIT",
   "author": "L-aaaaaaa",
   "repository": {
@@ -27,6 +27,9 @@
   "files": [
     "index.js",
     "client.js",
+    "cache-attribution.js",
+    "cache-attribution-rules.json",
+    "usage-pricing.js",
     "cordis.patch.yml",
     "pricing.json",
     "locale/*.json",
@@ -49,5 +52,4 @@
     }
   }
 }
-
 
