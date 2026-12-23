@@ -37,6 +37,7 @@ A total tells you *how much*. It does not tell you *why*. This panel makes each 
 - **Live account balance** — the controls row shows the current DeepSeek account balance (signed-in account first, API key otherwise), with recharge and granted balances on hover; it is account-level data, not per-call billing.
 - **Read-only tool statistics** — the tool card groups by call count and shows resident / essential markers, descriptions, invocation counts and result statistics; the usage plugin only reports tools, it does not load or unload them or change tool visibility.
 - **Command evaluation** — shell calls are grouped by command pattern with run count, program count, failure rate, result tokens, repeated runs and the largest output, plus a notable-items callout; this evaluates operation cost without executing commands.
+- **Compaction calls are on the bill** — context compaction / summary calls (`compaction/summary`) are model calls too; this panel counts them in the chart and cost, while dsh-context's chart does not include them.
 
 ## Tour
 

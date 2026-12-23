@@ -14,6 +14,7 @@
 
 - `request/header`：调用配置与常驻工具 schema；
 - `system/message`、`user/message`、`assistant/message`、`tool/result`：请求历史与每条模型调用；
+- `compaction/summary`：上下文压缩/摘要调用也作为独立模型调用计入用量与费用（dsh-context 的统计图不包含这类调用）；
 - `assistant/message` 的 `usage`：`inputTokens / cacheReadTokens / cacheWriteTokens / outputTokens / reasoningTokens`。
 
 DSH 的计数字段互不重叠：`inputTokens` 是未命中缓存的输入，缓存命中单独报在 `cacheReadTokens`；展示时上下文 = 未命中输入 + 缓存命中。思考是 `outputTokens` 的子集，报上来之后才会从回答里拆出来上色；上游不报时该值为 0。DSH 日志没有金额字段，服务端按 `pricing.json` 的模型单价折算成美元一并返回。
