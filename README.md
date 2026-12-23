@@ -30,9 +30,11 @@ A total tells you *how much*. It does not tell you *why*. This panel makes each 
 - **Consecutive requests are compared** — the same detail window shows a readable diff of the current request against the previous one, reconstructed from the session log.
 - **Attribution is a rule file, not a commit** — threshold, expiry, archive ratio, append credibility and label text live in `cache-attribution-rules.json`; edit it and refresh the panel.
 - **A fixed detail window** — click any bar; the panel stays put, can be dragged, hidden / shown, and remembers its last content. No more chasing a hover card.
+- **Alt+wheel zooms width only** — the default wheel zooms both axes; hold **Alt** to keep the vertical window fixed and widen a long session horizontally (a Windows browser that reports Alt+wheel as horizontal scrolling is handled too).
 - **Cards that do not jump** — global and selection summaries share one layout; selecting a range updates the second card in place.
 - **Model runs are visible** — when the same view contains several models, continuous runs get model-name capsules, switches get dashed boundaries, and a model legend lists calls and cost.
 - **Peak / off-peak belongs to the model** — only models with two rates get a peak background band; flat-price models stay fixed.
+- **Live account balance** — the controls row shows the current DeepSeek account balance (signed-in account first, API key otherwise), with recharge and granted balances on hover; it is account-level data, not per-call billing.
 
 ## Tour
 
@@ -90,19 +92,21 @@ For a call that cannot be explained by the automatic rules, the detail window op
 
 ### 8. Comparing consecutive requests
 
-The detail window also shows a readable diff of the current request against the previous one. It compares the system prompt, permanent tools, model/provider and message history, and states what changed and where. This is reconstructed from the session log; no request content leaves the process.
+With request archiving enabled, the detail window compares the current call with the selected earlier call using their **actually sent request snapshots**. It reports the first change across tools / system / messages, the share of tokens before that point, and compares it with the actual cache hit. The comparison opens in PyCharm's two-pane diff when available; a permanent built-in comparison entry is always offered, and when PyCharm is unavailable the built-in side-by-side page opens automatically. In DSH, a Markdown archive opens in the native right-side preview, where the preview's own open-with control can hand it to an external application; long documents do not have to go through Typora first. Other hosts fall back to the local application list or default application.
 
 ![Request diff summary](docs/context-diff.png)
 
 *Synthetic demo data: the detail window shows a readable diff of the current request against the previous one.*
 
-### 9. Scopes, budgets and export
+### 9. Scopes, budgets, balance and export
 
-This session / today / this project; today and project merge calls from persisted session logs. A dollar budget can be set per view; the cost card shows a meter and turns red when exceeded (never blocks). Export per-call CSV with BOM or the current chart as a 2× PNG.
+This session / today / this project; today and project merge calls from persisted session logs. The controls row queries the current DeepSeek account balance (signed-in account first, API key otherwise) and shows recharge and granted balances; it does not replace the per-call estimate. A budget belongs to the object it limits: a session budget is scoped to that session, while today and project budgets are shared across sessions. The cost card shows a meter and turns red when exceeded (never blocks). Budgets saved by older versions under a bare view name are migrated when that session/project is first opened. Export per-call CSV with BOM or the current chart as a 2× PNG.
 
 ![Today scope across sessions](docs/today.png)
 
 *Synthetic demo data: calls merged from three sessions.*
+
+The session view caches parsed calls and reuses per-call cache-miss analysis; after the first archive read, later page loads do not reread the whole history for attribution. Full request archives remain available on demand from the detail window.
 
 ![Project scope](docs/ThisProject.png)
 
@@ -113,7 +117,7 @@ This session / today / this project; today and project merge calls from persiste
 From GitHub Release:
 
 ```bash
-dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.4.0/dsh-token-cost-usage-0.4.0.tgz
+dsh plugin --profile web add https://github.com/L-aaaaaaa/dsh-token-cost-usage/releases/download/v0.5.0/dsh-token-cost-usage-0.5.0.tgz
 ```
 
 Or open **Plugins → Add plugin** in DSH and paste the same URL.
@@ -121,7 +125,7 @@ Or open **Plugins → Add plugin** in DSH and paste the same URL.
 For local development:
 
 ```bash
-dsh plugin --profile web add ./dsh-token-cost-usage-0.4.0.tgz
+dsh plugin --profile web add ./dsh-token-cost-usage-0.5.0.tgz
 ```
 
 > npm version is not available yet; publish as `dsh-token-cost-usage` once the npm account is ready.
@@ -156,9 +160,10 @@ Add other vendors to the same file — the chart itself is model-agnostic. A mod
 
 ## Limits
 
-- This release targets DSH. Under DSH the panel reads `usage` records from session events; it never talks to a provider and makes no network requests.
+- This release targets DSH. Under DSH, usage, cost and cache attribution still read only `usage` records from session events; only the controls-row balance query contacts DeepSeek (or reads Platform wallets through DSH's account service), and it does not read per-call provider bills.
 - Cache miss attribution, request-diff summaries and manual overrides are session-scoped; the today / project aggregate views show usage and cost without attribution.
 - Cost is computed from tokens × `pricing.json` rates; it is an estimate, not a bill.
+- Balance is account-level data (live query, including recharge and granted balances), can be affected by other sessions, devices or outside apps, and is not this view's actual cost.
 - "Today" merges sessions **created today** (the current one always included); cross-day sessions may be skipped.
 - Aggregation is capped at 24 sessions / 4000 calls per view; the panel says when it was truncated.
 - Chinese public-holiday dates are not shipped; fill `holidays` with `["2027-01-01", …]` if peak pricing should skip them.

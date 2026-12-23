@@ -13,28 +13,42 @@
 
 /** 标记文案与色调。tone 交给浏览器半边决定颜色：warn=橙、normal=灰、danger=红。 */
 export const CACHE_LABELS = {
-  "system-prompt": { text: "【系统提示词变更】", short: "系统提示词", tone: "warn" },
-  archive: { text: "【归档】", short: "归档", tone: "warn" },
-  "history-append": { text: "【历史追加】", short: "历史追加", tone: "normal" },
-  "tail-append": { text: "【尾部追加】", short: "尾部追加", tone: "normal" },
+  "system-prompt": { text: "【系统提示词改变】", short: "系统提示词改变", tone: "warn" },
+  archive: { text: "【历史压缩/归档】", short: "历史压缩/归档", tone: "warn" },
+  compaction: { text: "【压缩摘要请求】", short: "压缩摘要请求", tone: "warn" },
+  "history-append": { text: "【尾部追加量大】", short: "尾部追加量大", tone: "normal" },
+  "tail-append": { text: "【尾部追加量大】", short: "尾部追加量大", tone: "normal" },
+  "message-history": { text: "【消息历史变化】", short: "消息历史变化", tone: "normal" },
   "cache-expired": { text: "【缓存过期】", short: "缓存过期", tone: "normal" },
-  "model-changed": { text: "【模型变化】", short: "模型变化", tone: "warn" },
-  "tools-changed": { text: "【常驻工具变更】", short: "常驻工具", tone: "normal" },
+  "model-changed": { text: "【模型改变】", short: "模型改变", tone: "warn" },
+  "tools-changed": { text: "【常驻工具改变】", short: "常驻工具改变", tone: "normal" },
   manual: { text: "【手动归因】", short: "手动归因", tone: "warn" },
-  unknown: { text: "【缓存命中率降低原因未知】", short: "原因未知", tone: "danger" },
+  unknown: { text: "【原因未知，无法解释】", short: "原因未知", tone: "danger" },
 };
 
 export const CACHE_LABEL_ORDER = [
   "archive",
+  "compaction",
   "system-prompt",
   "history-append",
   "tail-append",
+  "message-history",
   "cache-expired",
   "model-changed",
   "tools-changed",
   "manual",
   "unknown",
 ];
+
+/** 尾部追加与历史内部变化分开；裁剪/替换/归档等都归入消息历史变化。 */
+const TAIL_LABEL_KEYS = new Set(["history-append", "tail-append"]);
+const HISTORY_LABEL_KEYS = new Set([
+  "archive",
+  "history-pruned",
+  "history-inserted",
+  "history-removed",
+  "history-replaced",
+]);
 
 export const DEFAULT_CACHE_OPTIONS = {
   /** 低于这个命中率才进入归因。 */
@@ -43,8 +57,8 @@ export const DEFAULT_CACHE_OPTIONS = {
   expireMs: 3_600_000,
   /** 历史块长度下降超过这个比例 → 归档。 */
   archiveDropRatio: 0.05,
-  /** 只追加时，上一次输入的至少这么多比例应当命中；否则追加解释不了缓存损失。 */
-  appendCredibleFloor: 0.5,
+  /** 分界点要真的落在上一次输入末尾：缓存必须几乎覆盖上次全部输入，才算尾部追加。 */
+  appendCredibleFloor: 0.98,
 };
 
 /** 会写进角色状态块、从而影响模型请求前缀的模型参数。 */
@@ -104,7 +118,12 @@ function percent(value, digits = 1) {
 }
 
 function rowOf(event, index, previous, diff, label, detail, reason, normal, labels) {
-  const meta = label ? (labels?.[label] ?? { text: `【${label}】`, short: label, tone: "warn" }) : null;
+  const displayLabel = label && TAIL_LABEL_KEYS.has(label)
+    ? "tail-append"
+    : label && HISTORY_LABEL_KEYS.has(label)
+    ? "message-history"
+    : label;
+  const meta = displayLabel ? (labels?.[displayLabel] ?? { text: `【${displayLabel}】`, short: displayLabel, tone: "warn" }) : null;
   return {
     id: String(event?.id ?? `${index}`),
     index,
@@ -119,11 +138,11 @@ function rowOf(event, index, previous, diff, label, detail, reason, normal, labe
     input: Math.max(0, Number(event?.inputTokens ?? 0)),
     cached: Math.max(0, Math.min(Number(event?.inputTokens ?? 0), Number(event?.cachedInputTokens ?? 0))),
     hitRate: Math.round(cacheHitRate(event) * 10_000) / 10_000,
-    label: label ?? null,
+    label: displayLabel ?? null,
     text: meta ? meta.text : "",
     short: meta ? meta.short : "",
     tone: meta ? meta.tone : "normal",
-    red: label === "unknown",
+    red: displayLabel === "unknown",
     normal: normal === true,
     reason,
     detail,
@@ -178,6 +197,17 @@ export function attributeCacheMisses(events, options = {}) {
     const event = list[position];
     const index = position + 1;
     const rate = cacheHitRate(event);
+    // 压缩摘要同样以真实命中率决定是否进入低命中列表；这里只决定它不参与普通对话的前后对比。
+    if (event?.kind === "compaction") {
+      if (rate < config.threshold) {
+        const reason = "压缩摘要请求复用了当前对话前缀并追加压缩指令；该次低命中单独列出，不作为下一次普通请求的对比基线。";
+        const row = rowOf(event, index, previous, null, "compaction", { auxiliary: true }, reason, false, labels);
+        low.push(row);
+        const key = row.label ?? "normal";
+        byLabel[key] = (byLabel[key] ?? 0) + 1;
+      }
+      continue;
+    }
     const turnId = String(event?.turnId ?? "");
     const isTurnFirst = event?.round === 1 || event?.round === undefined || !seenTurns.has(turnId);
     if (turnId.length > 0) seenTurns.add(turnId);
@@ -274,9 +304,12 @@ export function attributeCacheMisses(events, options = {}) {
         changes.push(`模型参数 ${paramText}`);
       }
       reason = `${changes.join("；")}；模型/供应商或模型参数变化会让缓存前缀不可复用，低命中属正常。`;
+    } else if (diff && diff.index === 0) {
+      label = "system-prompt";
+      reason = `系统提示词内容改变：${segmentText(diff.before)} → ${segmentText(diff.after)}；系统提示词位于请求最前，工具定义和历史消息的缓存前缀全部失效。`;
     } else if (toolsChanged) {
       label = "tools-changed";
-      reason = `相邻两次请求的常驻工具（tools 字段）hash 不同（${previousToolsHash.slice(0, 12)} → ${currentToolsHash.slice(0, 12)}）；常驻工具位于消息前缀之前，其变化导致后续缓存重算，属预期。临时工具定义在消息块里，不计入这个 hash。`;
+      reason = `常驻工具定义发生变化（${previousToolsHash.slice(0, 12)} → ${currentToolsHash.slice(0, 12)}）；常驻工具位于系统提示词之后，系统提示词前缀仍可复用，从变化位置起工具和历史消息的缓存全部失效。`;
     } else if (Number.isFinite(gapMs) && gapMs > config.expireMs && cached === 0) {
       // 过期会让缓存 100% 重算；只要还有部分缓存命中，就说明没有完全过期。
       // 系统提示词等变化即使同时存在，也无法解释 0 命中——0 命中由过期唯一解释。
@@ -291,9 +324,6 @@ export function attributeCacheMisses(events, options = {}) {
         label = "unknown";
         reason = "本次或上一次调用缺少 requestDigest，无法逐段比对失效起点。";
       }
-    } else if (diff && diff.index === 0) {
-      label = "system-prompt";
-      reason = `第 0 段（系统提示词）hash 变化：${segmentText(diff.before)} → ${segmentText(diff.after)}，前缀从第一段起全部失效。`;
     } else if (diff && diff.index === 1) {
       const beforeLength = Number(diff.before?.length ?? 0);
       const afterLength = Number(diff.after?.length ?? 0);
@@ -301,10 +331,10 @@ export function attributeCacheMisses(events, options = {}) {
       detail.historyDelta = Math.round(ratio * 10_000) / 10_000;
       if (ratio < -config.archiveDropRatio) {
         label = "archive";
-        reason = `第 1 段（历史）hash 变化且长度下降 ${percent(-ratio)}：${beforeLength} → ${afterLength} 字，判定为归档重写。`;
+        reason = `历史消息被压缩/归档：长度从 ${beforeLength} 字降到 ${afterLength} 字（下降 ${percent(-ratio)}），从压缩处起缓存前缀失效。`;
       } else if (ratio > 0 && appendCredible) {
         label = "history-append";
-        reason = `第 1 段（历史）hash 变化、长度上升 ${percent(ratio, 2)}：${beforeLength} → ${afterLength} 字；上次输入的 ${percent(previousInput > 0 ? cached / previousInput : 1)}（${cached}/${previousInput}）命中，符合「只追加新内容」。`;
+        reason = `历史消息尾部追加了新内容：长度从 ${beforeLength} 字升到 ${afterLength} 字（增加 ${percent(ratio, 2)}）；缓存覆盖了上次输入的 ${percent(Math.min(1, previousInput > 0 ? cached / previousInput : 1))}（${cached}/${previousInput}），分界点在上次输入末尾，符合尾部追加特征。`;
       } else if (ratio > 0 && !appendCredible) {
         label = "unknown";
         reason = `第 1 段（历史）只上升 ${percent(ratio, 2)}（${beforeLength} → ${afterLength} 字），但缓存只命中上次输入的 ${percent(previousInput > 0 ? cached / previousInput : 0)}（${cached}/${previousInput}）；追加解释不了这么大的缺失。`;
@@ -314,7 +344,7 @@ export function attributeCacheMisses(events, options = {}) {
       }
     } else if (diff && diff.kind === "tail" && appendCredible) {
       label = "tail-append";
-      reason = `从第 ${diff.index} 段起才变化（前 ${diff.index} 段 hash 相同），属于尾部追加；上次输入的 ${percent(previousInput > 0 ? cached / previousInput : 1)}（${cached}/${previousInput}）仍命中。`;
+      reason = `历史消息在尾部追加了新内容（前 ${diff.index} 段未变化）；缓存覆盖了上次输入的 ${percent(Math.min(1, previousInput > 0 ? cached / previousInput : 1))}（${cached}/${previousInput}），分界点在上次输入末尾，从追加位置之后需要重算。`;
     } else if (diff) {
       label = "unknown";
       reason = diff.kind === "tail"

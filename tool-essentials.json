@@ -1,0 +1,16 @@
+{
+  "tools": [
+    "ask_user_question",
+    "send_message",
+    "list_agents",
+    "subagent",
+    "subagent_fork",
+    "list_subagent_models",
+    "create_goal",
+    "get_goal",
+    "update_goal",
+    "job_list",
+    "job_kill",
+    "job_output"
+  ]
+}
