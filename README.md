@@ -36,12 +36,13 @@ A total tells you *how much*. It does not tell you *why*. This panel makes each 
 - **Peak / off-peak belongs to the model** — only models with two rates get a peak background band; flat-price models stay fixed.
 - **Live account balance** — the controls row shows the current DeepSeek account balance (signed-in account first, API key otherwise), with recharge and granted balances on hover; it is account-level data, not per-call billing.
 - **Read-only tool statistics** — the tool card groups by call count and shows resident / essential markers, descriptions, invocation counts and result statistics; the usage plugin only reports tools, it does not load or unload them or change tool visibility.
+- **Command evaluation** — shell calls are grouped by command pattern with run count, program count, failure rate, result tokens, repeated runs and the largest output, plus a notable-items callout; this evaluates operation cost without executing commands.
 
 ## Tour
 
 ### 1. The panel at rest
 
-One bar per model call. The bar is stacked from bottom to top: cache-missed input, cached input, reasoning, answer. The thin line is the input-context trend; a drop usually means compaction or archiving. The separate cost band below has its own dollar axis.
+One bar per model call. The bar is stacked from bottom to top: cache-missed input, cached input, reasoning, answer. The middle band is per-call cost and the bottom band is effective usage (missed input + output); all three bands share the x-axis and use p99.5 scales with clipped outliers marked by triangles. The controls above cover scope, budget, balance, cost unit and export.
 
 ### 2. Select a range
 
@@ -49,7 +50,7 @@ Drag across the cost or effective-usage band to mark a range. The second card up
 
 ![Range selection](docs/selection.png)
 
-*Synthetic demo data: calls #6–#13 selected; the selection card updates in place while the global card stays put.*
+*Synthetic demo data: calls #2–#4 selected; the selection card, cost card and shaded range update together.*
 
 ### 3. Click any bar
 
@@ -57,23 +58,15 @@ The detail window is a fixed side panel. It shows cost and its breakdown, share 
 
 ![Fixed detail window](docs/detail-window.png)
 
-*Synthetic demo data: a tool round selected; the fixed window shows the cost breakdown and tool trace.*
+*Synthetic demo data: the single-call side panel — usage split, cost, cache attribution, cache-recompute boundary and message content.*
 
 ### 4. When more than one model appears
 
 Same view, different models: the chart groups continuous runs and labels them with model-name capsules. A dashed line marks each switch, and the model legend gives provider/model, call count and total cost. With a single model the chart stays clean.
 
-![Model runs and switch boundary](docs/model-bands.png)
-
-*Synthetic demo data: switching from `deepseek-flash` to `deepseek-v4-pro` mid-view.*
-
 ### 5. Peak / off-peak pricing
 
 The chart reads peak / off-peak metadata from the server. Models with two rates get background bands; fixed-price or unconfigured models do not get DeepSeek's time windows by mistake. Each call's cost is still calculated at its own timestamp.
-
-![Peak and off-peak background bands](docs/peak-window.png)
-
-*Synthetic demo data: calls that cross peak / off-peak boundaries.*
 
 ### 6. Why the cache missed
 
@@ -81,15 +74,11 @@ When a call lands under 95% cache hit, the panel compares request digests recons
 
 ![Cache miss attribution](docs/attribution.png)
 
-*Synthetic demo data: one reason selected, the matching call highlighted, and the call picker open.*
+*Synthetic demo data: the cache attribution card lists the reason, the first change boundary and the actual cache hit.*
 
 ### 7. Naming an unknown cause
 
 For a call that cannot be explained by the automatic rules, the detail window opens an editor. Saving a reason turns the call into a manual attribution; the panel reloads and shows the new label and summary count.
-
-![Manual attribution editor](docs/manual-attribution.png)
-
-*Synthetic demo data: an unknown cause opens a manual-attribution editor in the detail window.*
 
 ### 8. Comparing consecutive requests
 
@@ -97,7 +86,7 @@ With request archiving enabled, the detail window compares the current call with
 
 ![Request diff summary](docs/context-diff.png)
 
-*Synthetic demo data: the detail window shows a readable diff of the current request against the previous one.*
+*Synthetic demo data: cache-recompute boundary analysis and built-in comparison entry; the first change is at 90.5%.*
 
 ### 9. Scopes, budgets, balance and export
 
@@ -105,17 +94,23 @@ This session / today / this project; today and project merge calls from persiste
 
 ![Today scope across sessions](docs/today.png)
 
-*Synthetic demo data: calls merged from three sessions.*
+*Example view: today's view merges calls from multiple sessions.*
 
 The session view caches parsed calls and reuses per-call cache-miss analysis; after the first archive read, later page loads do not reread the whole history for attribution. Full request archives remain available on demand from the detail window.
 
 ![Project scope](docs/ThisProject.png)
 
-*Synthetic demo data: the same calls viewed through the project scope.*
+*Example view: the same calls viewed through the project scope.*
 
 ### 10. Tool statistics and grouping
 
 The tool card only reports and groups invocation statistics: calls sorted by count, resident / essential markers, descriptions, invocation counts and result tokens. There are no “load / unload”, “remove from resident” or “add to resident” actions here; tool visibility belongs to the compression plugin or another plugin. The usage panel answers how much a tool was used and what it cost.
+
+In the same area, when the current view contains shell calls, the plugin shows Command evaluation: run count, program count, failure rate, result tokens, repeated commands and the largest output, grouped by command pattern with notable-item callouts.
+
+![Command evaluation](docs/command-evaluation.png)
+
+*Synthetic demo data: command evaluation groups by program and highlights failures, repeated runs and the largest output.*
 
 ## Install
 
