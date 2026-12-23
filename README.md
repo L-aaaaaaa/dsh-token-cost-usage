@@ -11,7 +11,7 @@ A per-call usage and cost panel for DeepSeek Harness. Every model request is one
 
 ![Usage panel overview](docs/overview.png)
 
-*Synthetic demo data: global and selection cards, the three bands, peak / off-peak backgrounds and the model legend.*
+*Synthetic demo data: the usage view, session statistics, cache-recompute analysis and the tool-statistics entry.*
 
 ## Why not just a monthly total?
 
@@ -35,6 +35,7 @@ A total tells you *how much*. It does not tell you *why*. This panel makes each 
 - **Model runs are visible** — when the same view contains several models, continuous runs get model-name capsules, switches get dashed boundaries, and a model legend lists calls and cost.
 - **Peak / off-peak belongs to the model** — only models with two rates get a peak background band; flat-price models stay fixed.
 - **Live account balance** — the controls row shows the current DeepSeek account balance (signed-in account first, API key otherwise), with recharge and granted balances on hover; it is account-level data, not per-call billing.
+- **Read-only tool statistics** — the tool card groups by call count and shows resident / essential markers, descriptions, invocation counts and result statistics; the usage plugin only reports tools, it does not load or unload them or change tool visibility.
 
 ## Tour
 
@@ -112,6 +113,10 @@ The session view caches parsed calls and reuses per-call cache-miss analysis; af
 
 *Synthetic demo data: the same calls viewed through the project scope.*
 
+### 10. Tool statistics and grouping
+
+The tool card only reports and groups invocation statistics: calls sorted by count, resident / essential markers, descriptions, invocation counts and result tokens. There are no “load / unload”, “remove from resident” or “add to resident” actions here; tool visibility belongs to the compression plugin or another plugin. The usage panel answers how much a tool was used and what it cost.
+
 ## Install
 
 From GitHub Release:
@@ -167,6 +172,7 @@ Add other vendors to the same file — the chart itself is model-agnostic. A mod
 - "Today" merges sessions **created today** (the current one always included); cross-day sessions may be skipped.
 - Aggregation is capped at 24 sessions / 4000 calls per view; the panel says when it was truncated.
 - Chinese public-holiday dates are not shipped; fill `holidays` with `["2027-01-01", …]` if peak pricing should skip them.
+- Tool statistics are read-only: the usage plugin does not load, unload or otherwise change tool visibility.
 
 ## License
 
